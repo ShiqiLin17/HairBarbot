@@ -19,6 +19,11 @@ rollers aren't at the right length yet, the clipper turns off immediately.
 
 ## How it knows where it is on the head
 
+> **Being replaced (Nov 2026):** the final cutter has no rollers and is stamped onto the head at any tilt,
+> so orientation alone isn't enough. New plan: AprilTag 36h11 markers on the cutter seen by the phone camera
+> (position), the IMU (orientation) and force sensors on the guard (contact). See
+> [docs/cutter-tracking.md](docs/cutter-tracking.md). The section below describes the old design.
+
 - **One orientation sensor (BNO055) on the device.** The device is always pressed *into* the head, so the
   direction it points tells you the spot on the head (the head is roughly a sphere): pointing straight down = top,
   sideways = sides, and so on. Tilt comes from gravity (reliable); which side comes from the compass heading.
@@ -58,6 +63,7 @@ pc/live/                       Node.js + Socket.io live app: client app + operat
 ios/                           iPhone apps: HairBarbot (user app) + BarBot (developer test app) + StandardCyborg fork; see ios/README.md
 tools/flame/                   converts the FLAME head model for the iPhone app
 docs/ios-test-log.md           results of hands-on iPhone app tests
+docs/cutter-tracking.md        cutter tracking decisions: markers + IMU + force sensing, open questions
 docs/budget.xlsx               parts list + budget
 design/                        user-app brand: style guide, color tokens (Swift + CSS), app icon; see design/README.md
 AGENTS.md                      pointers for AI agents (UI work -> design/)
