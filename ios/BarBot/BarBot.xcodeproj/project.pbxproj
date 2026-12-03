@@ -261,12 +261,13 @@
 				DEVELOPMENT_TEAM = UR6BLAMS8B;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "HairBarbot-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = HairBarbot;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "HairBarbot uses Bluetooth to connect to your HairBarbot cutter.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "HairBarbot uses the front 3D camera to scan your head, so it knows the shape it is cutting.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_FILE = "HairBarbot-Info.plist";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -295,12 +296,13 @@
 				DEVELOPMENT_TEAM = UR6BLAMS8B;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "HairBarbot-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = HairBarbot;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "HairBarbot uses Bluetooth to connect to your HairBarbot cutter.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "HairBarbot uses the front 3D camera to scan your head, so it knows the shape it is cutting.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_FILE = "HairBarbot-Info.plist";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -453,6 +455,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BarBot-Info.plist";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "BarBot uses Bluetooth to connect to the HairBarbot cutter for testing.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "BarBot uses the front 3D camera to measure distance and scan your head.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -488,6 +491,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BarBot-Info.plist";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "BarBot uses Bluetooth to connect to the HairBarbot cutter for testing.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "BarBot uses the front 3D camera to measure distance and scan your head.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

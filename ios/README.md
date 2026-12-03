@@ -27,6 +27,7 @@ once, then cut). HairBarbot reuses the parts that worked (the StandardCyborg for
 | **Scan** | Scan a head with the front 3D camera (StandardCyborg), save scans as PLY files with gravity, name and label them (front/left/right/back), merge scans, and **Fit Head Model**: fit the FLAME head model to a scan, test it against another scan, and **Save → Use for Tracking**. Saved heads are listed at the bottom. |
 | **Track** | Live head tracking with Apple's face tracking (ARKit). **Line Up** the saved head with your face once; then the whole head is drawn on the camera picture. Buttons: **Mask** (Apple's face mask), **Head** (drawn head + opacity), **Depth** (live depth check: measured points colored blue / green / red by distance from the head, per-region errors), **Fix** (depth-corrected pose), **Smooth** (One Euro filter). **Record** runs 10-second tests and logs the results. |
 | **Depth Check** | The first test: the distance from the front 3D camera to the center of the picture, checked against a tape measure. |
+| **Cutter** | Bluetooth link to the Rev 3 cutter board (`Shared/CutterLink.swift`). Scan and connect to `HairBarbot-XXXX`; live readings (roller length, encoder, motor power, force sensors, angles once the IMU is wired); **homing** (start, jog In/Out, "This is the shortest"); roller length; a short **motor test**; counts-per-mm setup; a STOP button; link check (status lines per second, longest gap, STOP → FAULT time) and a raw console. Same commands as over USB. |
 
 Files the app writes (all visible in the Files app under **On My iPhone → BarBot**):
 `Scans/*.ply`, `Heads/*.json` (saved heads: FLAME shape numbers + line-up),
@@ -89,7 +90,7 @@ and the merged scan as `Scans/<name>-merged.ply`. Scans in progress are kept in
 |---|---|
 | `ios/BarBot/HairBarbot/` | The user app (SwiftUI). `HomeView`, `ScanFlow` (the scan steps) + `ScanFlowView`, `GuidedScanView`, `HaircutFlowView`, `CutterConnection` (placeholder), `BrandStyles` |
 | `ios/BarBot/BarBot/` | The test app (SwiftUI). `ScanView`, `HeadFitView`, `MergeView`, `TrackView`, `DepthCheck`, `OneEuroFilter`, `TrackRecorder`, … |
-| `ios/BarBot/Shared/` | Used by both apps: `ScanStore`, `HeadStore` (saved heads), `ScanSounds`, `Merger`, `HeadFitting` (model loading, fitting, head mesh view), `LineUp` |
+| `ios/BarBot/Shared/` | Used by both apps: `CutterLink` (Bluetooth link to the cutter), `ScanStore`, `HeadStore` (saved heads), `ScanSounds`, `Merger`, `HeadFitting` (model loading, fitting, head mesh view), `LineUp` |
 | `ios/BarBot/Shared/HeadModel/` | `FLAMEHead.bin` (committed) and `FLAMEMasks.bin` (generate locally, see `tools/flame/README.md`) |
 | `ios/Vendor/StandardCyborgCocoa/` | Our fork of StandardCyborg (git submodule, [brysonmedd/StandardCyborgCocoa](https://github.com/brysonmedd/StandardCyborgCocoa)): scanning, gravity in scans, scan merging (`SCPointCloudMerging`), head model fitting, face line-up, surface check and depth snap (`SCHeadModelFitting`). **The reusable core for the user-facing app.** |
 | `tools/flame/` | Converts the FLAME download into the app's model files |

@@ -132,6 +132,30 @@ as phone AR scans are (`--up z` otherwise).
 
 ## 2. Electronics
 
+### Current board: Rev 3 (Maker-ESP32)
+
+The firmware in `firmware/hairbarbot_handheld` is for this board (schematic "BarBot Cutter Electronics", Rev 3).
+It has **no E-stop, trigger, clipper relay, vacuum relay or rolled-distance encoder**. The firmware only sets
+the roller length and reads the sensors.
+
+| ESP32 pin | Connects to |
+|-----------|-------------|
+| 13 / 27 | roller motor (DC with encoder), motor channel **M0** (DIP switch on "Motor") |
+| 26 / 25 | motor encoder A / B |
+| 18 / 19 / 23 / 5 | BNO08x orientation sensor, SPI: SCK / MISO / MOSI / CS (PS0 + PS1 high) |
+| 14 / 33 | BNO08x INT / RST |
+| 36 / 39 / 34 | force sensors FSR1 / FSR2 / FSR3 (analog, raw 0–4095) |
+| 35 | A1104 Hall sensor (not connected yet; may be used for homing later) |
+| 4 / 2 | motor channel M1: unused, held off |
+
+**Homing is manual** (no home switch yet): **H** drives the rollers out about 3 mm, jog with **J** until
+they're at their shortest, then **H 1** makes that spot 3 mm. Measure the encoder counts per mm once and set
+it with **K** (saved on the board). The full command list is at the top of the firmware file.
+
+### Older board (stepper + relays)
+
+The table and notes below are for the earlier stepper version, whose firmware is in the git history.
+
 | ESP32 pin | Connects to |
 |-----------|-------------|
 | 25 / 26 / 27 | TMC2209 STEP / DIR / EN (roller carriage motor) |
@@ -148,8 +172,18 @@ as phone AR scans are (`--up z` otherwise).
 - **IMU mounting:** mount the BNO055 so its Z axis points from the device toward the scalp. Otherwise change `CLIP_AXIS` in `pc/config.py`.
 - **Roller encoder:** glue the diametric magnet on the end of one roller axle, AS5600 chip 1–2 mm from it, centered. Set `ROLLER_DIAMETER` in the firmware.
 
-Libraries (Arduino Library Manager): **AccelStepper**, **Adafruit BNO055**, **Adafruit Unified Sensor**.
-Board: **ESP32 Dev Module** (install "esp32 by Espressif" in Boards Manager).
+Libraries for the Rev 3 firmware (Arduino Library Manager): **NimBLE-Arduino** (2.x), **ESP32Encoder**, **Adafruit BNO08x**
+(+ Adafruit BusIO, Adafruit Unified Sensor). The older stepper firmware and `firmware/bench_test` use **AccelStepper** and **Adafruit BNO055**.
+Board: **ESP32 Dev Module** (install "esp32 by Espressif" in Boards Manager). From the terminal with `arduino-cli`:
+```bash
+cd firmware/hairbarbot_handheld
+arduino-cli compile --fqbn esp32:esp32:esp32 .
+arduino-cli upload  --fqbn esp32:esp32:esp32:UploadSpeed=115200 -p /dev/cu.usbserial-XXXX .   # fast upload fails on our board
+```
+
+**Bluetooth:** the firmware also advertises as `HairBarbot-XXXX` (printed on USB at startup) and takes the
+same commands over Bluetooth (Nordic UART Service), so the iPhone can connect. USB keeps working at the same
+time. Test it with the **Cutter** tab in the BarBot app, or with a free app like nRF Connect.
 
 ## 3. Bring-up order (one thing at a time)
 1. Flash `firmware/bench_test`. Motor: `m 800` should move the rollers 1 mm farther out. Fix direction if not.

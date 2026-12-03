@@ -1,0 +1,387 @@
+//
+//  CutterLink.swift
+//  Shared (BarBot test app now, HairBarbot user app later)
+//
+//  The Bluetooth link to the HairBarbot cutter (the ESP32 board).
+//  The board uses the "Nordic UART Service" layout: we write command lines to RX
+//  and get the board's lines back as notifications on TX. The commands are the same
+//  text lines as over USB (see firmware/hairbarbot_handheld/hairbarbot_handheld.ino):
+//  "H", "J 0.5", "H 1", "G 12", "D 40 200", "K 120", "S", "R", "?". The board sends
+//  "ST ..." 50 times a second and "EX ..." (encoder, motor power, force sensors) 10 times a second.
+//
+
+import CoreBluetooth
+import Foundation
+import Observation
+
+/// One "ST ..." line from the board.
+struct CutterStatus {
+    var qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0   // device orientation (BNO055)
+    var rolledMm = 0.0                           // always 0 on the Rev 3 board
+    var guardMm = 0.0                            // where the rollers are now
+    var targetMm = 0.0                           // where they're going
+    var state = 0                                // 0 not homed, 1 homing, 2 ready, 4 fault
+    var flags = 0
+
+    /// Parses "ST qw qx qy qz rolled guard target state flags". Nil for any other line.
+    init?(line: String) {
+        let p = line.split(separator: " ")
+        guard p.count == 10, p[0] == "ST",
+              let qw = Double(p[1]), let qx = Double(p[2]), let qy = Double(p[3]), let qz = Double(p[4]),
+              let rolled = Double(p[5]), let guardMm = Double(p[6]), let target = Double(p[7]),
+              let state = Int(p[8]), let flags = Int(p[9]) else { return nil }
+        (self.qw, self.qx, self.qy, self.qz) = (qw, qx, qy, qz)
+        (self.rolledMm, self.guardMm, self.targetMm, self.state, self.flags) = (rolled, guardMm, target, state, flags)
+    }
+
+    var stateName: String {
+        switch state {
+        case 0: "Not homed"
+        case 1: "Homing"
+        case 2: "Ready"
+        case 4: "Fault"
+        default: "State \(state)"
+        }
+    }
+    var isFault: Bool { state == 4 }
+
+    // Flag bits, same as the firmware. (2, 4, 8, 16, 64, 128 were for the older board's
+    // clipper, vacuum, E-stop, roller encoder, trigger and permit; always 0 on Rev 3.)
+    var homed: Bool { flags & 1 != 0 }
+    var imuOK: Bool { flags & 32 != 0 }
+    var phoneConnected: Bool { flags & 256 != 0 }
+    var motorPowered: Bool { flags & 512 != 0 }
+
+    /// Device angles in degrees (yaw around Z, pitch, roll), from the quaternion.
+    var anglesDegrees: (yaw: Double, pitch: Double, roll: Double) {
+        let roll = atan2(2 * (qw * qx + qy * qz), 1 - 2 * (qx * qx + qy * qy))
+        let pitch = asin(max(-1, min(1, 2 * (qw * qy - qz * qx))))
+        let yaw = atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+        let d = 180 / Double.pi
+        return (yaw * d, pitch * d, roll * d)
+    }
+}
+
+/// One "EX counts pwm fsr1 fsr2 fsr3" line from the board (10 times a second).
+struct CutterExtra {
+    var encoderCounts = 0
+    var motorPower = 0.0          // %, + = rollers out
+    var force: [Int] = [0, 0, 0]  // force sensors, raw 0..4095
+
+    init?(line: String) {
+        let p = line.split(separator: " ")
+        guard p.count == 6, p[0] == "EX", let counts = Int(p[1]), let pwm = Double(p[2]),
+              let f1 = Int(p[3]), let f2 = Int(p[4]), let f3 = Int(p[5]) else { return nil }
+        (encoderCounts, motorPower, force) = (counts, pwm, [f1, f2, f3])
+    }
+}
+
+@Observable
+final class CutterLink: NSObject {
+    static let serviceID = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
+    static let rxID = CBUUID(string: "6E400002-B5A3-F393-E0A9-E50E24DCCA9E")   // phone -> board
+    static let txID = CBUUID(string: "6E400003-B5A3-F393-E0A9-E50E24DCCA9E")   // board -> phone
+
+    enum Phase: Equatable {
+        case bluetoothOff, notAllowed, idle, scanning, connecting, connected
+    }
+
+    struct FoundCutter: Identifiable {
+        let id: UUID
+        var name: String
+        var rssi: Int
+    }
+
+    // MARK: What the screens read
+
+    private(set) var phase: Phase = .idle
+    private(set) var found: [FoundCutter] = []
+    private(set) var connectedName: String?
+    private(set) var status: CutterStatus?
+    private(set) var extra: CutterExtra?
+    /// The latest "FAULT <reason>" (cleared by reset()).
+    private(set) var lastFault: String?
+    /// Every line except "ST", plus what we sent (">"). Newest last, at most 50.
+    private(set) var log: [String] = []
+    private(set) var rssi: Int?
+
+    // Link check numbers.
+    private(set) var statusPerSecond = 0.0
+    private(set) var longestGapMs = 0.0
+    /// Time from sending "S" to the "FAULT" line coming back.
+    private(set) var stopToFaultMs: Double?
+
+    // MARK: Inside
+
+    private var central: CBCentralManager!
+    private var peripherals: [UUID: CBPeripheral] = [:]
+    private var cutter: CBPeripheral?
+    private var rx: CBCharacteristic?
+    private var incoming = Data()
+    private var userDisconnected = false
+    private var statusTimes: [Date] = []
+    private var lastStatusTime: Date?
+    private var stopSentAt: Date?
+    private var rssiTimer: Timer?
+
+    private static let lastCutterKey = "CutterLink.lastCutter"
+
+    override init() {
+        super.init()
+        // Main queue: callbacks arrive on the main thread, where the screens read these values.
+        central = CBCentralManager(delegate: self, queue: nil)
+    }
+
+    // MARK: Actions
+
+    func startScan() {
+        guard central.state == .poweredOn, phase == .idle || phase == .scanning else { return }
+        found = []
+        phase = .scanning
+        central.scanForPeripherals(withServices: [Self.serviceID])
+    }
+
+    func stopScan() {
+        central.stopScan()
+        if phase == .scanning { phase = .idle }
+    }
+
+    func connect(_ id: UUID) {
+        guard let p = peripherals[id] else { return }
+        central.stopScan()
+        userDisconnected = false
+        cutter = p
+        p.delegate = self
+        connectedName = p.name
+        phase = .connecting
+        central.connect(p)
+    }
+
+    func disconnect() {
+        userDisconnected = true
+        UserDefaults.standard.removeObject(forKey: Self.lastCutterKey)
+        if let cutter { central.cancelPeripheralConnection(cutter) }
+    }
+
+    /// Sends one command line, e.g. "G 12".
+    func send(_ line: String) {
+        guard let cutter, let rx, phase == .connected else { return }
+        cutter.writeValue(Data((line + "\n").utf8), for: rx, type: .withoutResponse)
+        addToLog("> " + line)
+    }
+
+    /// STOP: the board turns the motor off and goes to FAULT.
+    func stop() {
+        stopSentAt = Date()
+        send("S")
+    }
+
+    /// Clears a fault ("R").
+    func reset() {
+        lastFault = nil
+        send("R")
+    }
+
+    func resetLinkCheck() {
+        longestGapMs = 0
+        stopToFaultMs = nil
+        statusTimes = []
+        lastStatusTime = nil
+    }
+
+    // MARK: Incoming lines
+
+    private func received(_ data: Data) {
+        incoming.append(data)
+        while let newline = incoming.firstIndex(of: 0x0A) {
+            let lineData = incoming[incoming.startIndex..<newline]
+            incoming.removeSubrange(incoming.startIndex...newline)
+            let line = String(decoding: lineData, as: UTF8.self).trimmingCharacters(in: .whitespaces)
+            if !line.isEmpty { handle(line) }
+        }
+        if incoming.count > 512 { incoming.removeAll() }   // garbage without newlines
+    }
+
+    private func handle(_ line: String) {
+        if let s = CutterStatus(line: line) {
+            status = s
+            countStatus()
+            return
+        }
+        if let e = CutterExtra(line: line) {
+            extra = e
+            return
+        }
+        addToLog(line)
+        if line.hasPrefix("FAULT") {
+            lastFault = String(line.dropFirst(6))
+            if let sent = stopSentAt {
+                stopToFaultMs = Date().timeIntervalSince(sent) * 1000
+                stopSentAt = nil
+            }
+        }
+    }
+
+    private func countStatus() {
+        let now = Date()
+        if let last = lastStatusTime {
+            longestGapMs = max(longestGapMs, now.timeIntervalSince(last) * 1000)
+        }
+        lastStatusTime = now
+        statusTimes.append(now)
+        statusTimes.removeAll { now.timeIntervalSince($0) > 1 }
+        statusPerSecond = Double(statusTimes.count)
+    }
+
+    private func addToLog(_ line: String) {
+        let time = Date().formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute().second()
+            .secondFraction(.fractional(2)))
+        log.append("\(time)  \(line)")
+        if log.count > 50 { log.removeFirst(log.count - 50) }
+    }
+
+    private func linkReady(_ peripheral: CBPeripheral) {
+        phase = .connected
+        connectedName = peripheral.name
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Self.lastCutterKey)
+        resetLinkCheck()
+        addToLog("Connected to \(peripheral.name ?? "cutter")")
+        rssiTimer?.invalidate()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cutter?.readRSSI() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        rssiTimer = timer
+    }
+
+    private func linkLost() {
+        rssiTimer?.invalidate()
+        rssiTimer = nil
+        rx = nil
+        status = nil
+        extra = nil
+        rssi = nil
+        incoming.removeAll()
+        statusPerSecond = 0
+    }
+
+    /// Reconnects to the last cutter. iOS keeps trying until it's back in range.
+    private func reconnectToLast() {
+        guard let text = UserDefaults.standard.string(forKey: Self.lastCutterKey),
+              let id = UUID(uuidString: text),
+              let p = central.retrievePeripherals(withIdentifiers: [id]).first else { return }
+        peripherals[id] = p
+        cutter = p
+        p.delegate = self
+        connectedName = p.name
+        phase = .connecting
+        central.connect(p)
+    }
+}
+
+// MARK: - CoreBluetooth callbacks (main queue)
+
+extension CutterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
+    nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        MainActor.assumeIsolated {
+            switch central.state {
+            case .poweredOn:
+                if phase == .bluetoothOff || phase == .notAllowed { phase = .idle }
+                if phase == .idle { reconnectToLast() }
+            case .unauthorized:
+                phase = .notAllowed
+            default:
+                linkLost()
+                phase = .bluetoothOff
+            }
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                                    advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        let advName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        MainActor.assumeIsolated {
+            peripherals[peripheral.identifier] = peripheral
+            let name = advName ?? peripheral.name ?? "HairBarbot"
+            if let i = found.firstIndex(where: { $0.id == peripheral.identifier }) {
+                found[i].name = name
+                found[i].rssi = RSSI.intValue
+            } else {
+                found.append(FoundCutter(id: peripheral.identifier, name: name, rssi: RSSI.intValue))
+            }
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        MainActor.assumeIsolated {
+            peripheral.discoverServices([Self.serviceID])
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral,
+                                    error: Error?) {
+        MainActor.assumeIsolated {
+            addToLog("Couldn't connect: \(error?.localizedDescription ?? "unknown")")
+            linkLost()
+            phase = .idle
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral,
+                                    error: Error?) {
+        MainActor.assumeIsolated {
+            linkLost()
+            if userDisconnected {
+                addToLog("Disconnected")
+                cutter = nil
+                connectedName = nil
+                phase = .idle
+            } else {
+                // Dropped (out of range, board reset): keep trying until it's back.
+                addToLog("Link lost: \(error?.localizedDescription ?? "no reason given"). Reconnecting…")
+                phase = .connecting
+                central.connect(peripheral)
+            }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        MainActor.assumeIsolated {
+            guard let service = peripheral.services?.first(where: { $0.uuid == Self.serviceID }) else {
+                addToLog("This device has no HairBarbot service")
+                central.cancelPeripheralConnection(peripheral)
+                return
+            }
+            peripheral.discoverCharacteristics([Self.rxID, Self.txID], for: service)
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService,
+                                error: Error?) {
+        MainActor.assumeIsolated {
+            for c in service.characteristics ?? [] {
+                if c.uuid == Self.rxID { rx = c }
+                if c.uuid == Self.txID { peripheral.setNotifyValue(true, for: c) }
+            }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
+                                error: Error?) {
+        MainActor.assumeIsolated {
+            if characteristic.uuid == Self.txID, characteristic.isNotifying, rx != nil {
+                linkReady(peripheral)
+            }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
+                                error: Error?) {
+        guard characteristic.uuid == Self.txID, let data = characteristic.value else { return }
+        MainActor.assumeIsolated { received(data) }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        MainActor.assumeIsolated { rssi = RSSI.intValue }
+    }
+}
