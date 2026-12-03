@@ -10,3 +10,17 @@ Start with [README.md](README.md) for how the hardware, PC controller and iPhone
 - **Changing a color:** edit `design/tokens.json`, then run `python3 design/build_tokens.py`.
 - **Red is reserved for safety** (stop or blade off). Never use it as a brand or accent color.
 - **`ios/BarBot/` is the developer test app.** Don't apply the brand style there unless you're asked to.
+
+## Hardware: what is official
+- **The official, working guard code is [`firmware/guard_test_maker_esp32/`](firmware/guard_test_maker_esp32/guard_test_maker_esp32.ino)**
+  (Dec 2026; the team used it to get the guard mechanism working). When it disagrees with other files, it wins.
+- Board: **Maker-ESP32** (classic ESP32-WROOM-32, onboard motor driver), Arduino board "ESP32 Dev Module".
+  Pins follow Kirsten's "BarBot Cutter Electronics" schematic (BarBotSchematicV3).
+- Guard drive: **D2.2 screw drive** (Anreak N20 12 V 1000 rpm, M4 lead screw, Hall encoder C1/C2) on Motor1:
+  IN1 = IO13, IN2 = IO27, `MOTOR_REVERSED = true`. Encoder C1 = IO26, C2 = IO25 (quadrature). Home switch = IO32.
+  Force sensors: top-left IO36 (TOUCH1), bottom-right IO39 (TOUCH2). BNO085 IMU on **SPI** (SCK 18, MISO 19,
+  MOSI 23, CS 5, INT 14, RST 33). Motor power from the DC jack (12 V for the N20).
+- Guard range for now: **max 25 mm, no lower limit**. Write guard lengths as approximate values (e.g. "about 13 mm"),
+  never as exact unit conversions like 12.7 or 44.45 mm (Prof. Sebesta's feedback).
+- **Out of date, not yet updated to match:** `firmware/hairbarbot_handheld/` and `firmware/bench_test/` (still XIAO
+  ESP32-S3, BNO085 on I2C), the guard range in `pc/config.py`, and the README/build book hardware sections.
