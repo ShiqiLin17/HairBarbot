@@ -86,6 +86,15 @@ def test_tags_give_the_cutter_pose():
             assert np.linalg.norm(tm - t) < 3 and rot_err(Rm, R) < 1.5, (ang, tm, rot_err(Rm, R))
 
 
+def test_tag_sighting_follows_the_guard_length():
+    # the tags are on fixed parts: the same tag picture means a different scalp-face point at a longer guard
+    app, c, ctl = ready(speedup=20, imu_drift=0.0, sim_tags=False)
+    p_ref, axis = ctl.locator.point(0, 30), -ctl.locator.normal(0, 30)
+    g = ctl.link.get_status()["guard"]
+    moved = ctl._with_guard(p_ref, axis)
+    assert abs(np.linalg.norm(moved - p_ref) - abs(g - config.TAG_REF_GUARD_MM)) < 1e-6
+
+
 def test_cutter_in_head_frame():
     R_head = axis_angle([0, 0, 1], 25) @ axis_angle([0, 1, 0], 10)       # head -> camera
     t_head = np.array([10.0, -20.0, 450.0])
@@ -148,7 +157,10 @@ def test_iphone_sightings_and_disagreement():
     ctl.link.sim_place(-40, 45)
     wait(c, lambda s: s["machine"]["clipper"])
     surf = ctl.locator
-    good_p, good_n = surf.point(-40, 45), surf.normal(-40, 45)
+    # the API takes the scalp-face point at the reference guard length (the controller adds the guard back)
+    back = ctl.link.get_status()["guard"] - config.TAG_REF_GUARD_MM
+    good_n = surf.normal(-40, 45)
+    good_p = surf.point(-40, 45) + good_n * back
     for _ in range(8):                               # the iPhone agrees with the IMU
         r = c.post("/api/cutter", json={"point_mm": list(good_p), "axis": list(-good_n), "age_s": 0.02, "tags": 2})
         assert r.get_json()["accepted"]
@@ -158,7 +170,8 @@ def test_iphone_sightings_and_disagreement():
     r = c.post("/api/cutter", json={"point_mm": [0, 0, 300], "axis": [0, 0, -1]})
     assert not r.get_json()["accepted"]
     # a sighting ON the head but somewhere else entirely: tags and IMU disagree -> clipper off
-    bad_p, bad_n = surf.point(60, 45), surf.normal(60, 45)
+    bad_n = surf.normal(60, 45)
+    bad_p = surf.point(60, 45) + bad_n * back
     t_end = time.time() + 2
     blocked = False
     while time.time() < t_end and not blocked:

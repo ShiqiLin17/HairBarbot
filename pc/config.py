@@ -34,11 +34,14 @@ CONTACT_SETTLE_S = 0.15        # both pads must be pressed this long before the 
 # ---- ArUco tags on the cutter (three tag plates: left, right, rear). Dictionary 4x4, 50 ids.
 # Each tag: its id -> where its center sits on the cutter, which way its printed face points ("normal") and
 # which way the TOP edge of the printed tag points ("up"), all in CUTTER axes:
-#   origin = center of the scalp face (where the guard touches the head)
+#   origin = center of the scalp face WITH THE GUARD AT ITS SHORTEST LENGTH (TAG_REF_GUARD_MM)
+#   (the tag plates are on fixed parts; the scalp face moves with the guard, so the controller adds the
+#    guard length the board reports, minus TAG_REF_GUARD_MM, along z)
 #   z = INTO the scalp (same as CLIP_AXIS), x = toward the back of the Flowbee (hose side), y = z cross x
 # The numbers below are PLACEHOLDERS: measure them from Carlos's CAD once the tag plates are final.
 TAG_DICT = "DICT_4X4_50"
-TAG_SIZE_MM = 20.0             # black square edge length, as printed (measure the print!)
+TAG_SIZE_MM = 40.0             # black square edge length, as printed (Carlos's plates hold 40 mm tags; measure the print!)
+TAG_REF_GUARD_MM = GUARD_MIN   # guard length the TAGS positions were measured at
 TAGS = {
     0: {"name": "left",  "center": (-10.0, -35.0, -30.0), "normal": (0.0, -1.0, 0.0), "up": (0.0, 0.0, -1.0)},
     1: {"name": "right", "center": (-10.0,  35.0, -30.0), "normal": (0.0,  1.0, 0.0), "up": (0.0, 0.0, -1.0)},

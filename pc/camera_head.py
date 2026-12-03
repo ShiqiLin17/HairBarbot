@@ -23,6 +23,8 @@ import time
 
 import numpy as np
 
+import config
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "vision"))
 
@@ -153,6 +155,9 @@ class SimCameraHead:
         if float(-axis @ to_cam) < -0.25:            # spot faces away (back of the head)
             return None
         noise = self._rng.normal(0, self.TAG_NOISE_MM, 3)
+        # the tags are on fixed parts: report where the scalp face would be with the guard at the reference
+        # length, like the real camera does (the controller adds the guard back)
+        point = point - axis * (self.link.guard_mm - config.TAG_REF_GUARD_MM)
         return (time.time(), point + noise, axis, 2)
 
     def info(self):

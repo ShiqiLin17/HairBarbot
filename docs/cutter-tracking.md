@@ -77,14 +77,16 @@ If it also finds the tags, it can send each sighting to the controller:
 
 ```
 POST http://<laptop>:5000/api/cutter
-{"point_mm": [x, y, z],   // center of the cutter's scalp face, HairBarbot head axes
+{"point_mm": [x, y, z],   // center of the scalp face WITH THE GUARD AT config.TAG_REF_GUARD_MM, head axes
  "axis":     [x, y, z],   // direction the cutter points INTO the scalp, HairBarbot head axes
  "age_s":    0.03,        // seconds since the camera frame
  "tags":     2}           // tags seen (optional)
 → {"ok": true, "accepted": true}
 ```
 
-Things to settle:
+The tags sit on fixed parts and the scalp face moves out with the guard, so the sender gives the face position
+at the reference guard length and the controller adds the guard length the board reports (Carlos's handover
+guide, Dec 1). Things to settle:
 - **Frame mapping:** the saved FLAME head / ARKit face frame → HairBarbot head axes (axis directions and where
   the origin is). A quick check: send the cutter's position at the crown, the left ear and the nose tip and
   confirm `/api/state` reports yaw/pitch ≈ (0, 0), (90, 90), (0, ~100).
@@ -105,6 +107,10 @@ Things to settle:
   2.5 mm off what that spot needs, or in a no-cut zone.
 
 ## Open questions / to measure
+
+- **The two force pads can't both touch a curved head** (Carlos's guide): at opposite corners of a flat ~97 mm
+  face they sit 10–40 mm off the scalp in his simulation, so "both pads pressed" would never happen. Move them
+  toward the middle (about 15 mm either side of center) or curve the face, and confirm on a real head.
 
 - **Tag positions and size** on Carlos's tag plates → `TAGS`, `TAG_SIZE_MM`. Print with
   `python3 pc/vision/cutter_tags.py --print tags.png`, check the 50 mm bar.

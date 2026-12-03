@@ -237,10 +237,20 @@ class Controller:
         return self._M_eff if self._M_eff is not None else self.M
 
     # ------------------------------------------------------------ tag sightings from outside (iPhone app)
+    def _with_guard(self, point, axis):
+        """Tags sit on fixed parts; the scalp face moves out with the guard. A sighting gives where the scalp
+        face would be at TAG_REF_GUARD_MM: move it along the cutter's axis by the guard length the board
+        reports now."""
+        a = np.asarray(axis, float)
+        a = a / (np.linalg.norm(a) or 1.0)
+        return np.asarray(point, float) + a * (self.link.get_status()["guard"] - config.TAG_REF_GUARD_MM)
+
     def add_sighting(self, point, axis, age=0.0, source="iphone", n_tags=1):
-        """Where a camera saw the cutter: scalp-face center (mm) and into-scalp direction, in HairBarbot head
-        axes (x nose, y client's left, z up, origin head center). age = seconds since the picture."""
-        return self.fusion.add_sighting(point, axis, time.time() - max(0.0, float(age)), source, n_tags)
+        """Where a camera saw the cutter's tags: the scalp-face center AT THE REFERENCE GUARD LENGTH
+        (config.TAG_REF_GUARD_MM, mm) and the into-scalp direction, in HairBarbot head axes (x nose, y client's
+        left, z up, origin head center). age = seconds since the picture. The guard offset is added here."""
+        return self.fusion.add_sighting(self._with_guard(point, axis), axis,
+                                        time.time() - max(0.0, float(age)), source, n_tags)
 
     # ------------------------------------------------------------ session
     def start(self, lengths, fade_to=None, style=None):
@@ -338,7 +348,7 @@ class Controller:
             sg = self.camera.sighting()
             if sg is not None and sg[0] > self._last_sight_t:
                 self._last_sight_t = sg[0]
-                self.fusion.add_sighting(sg[1], sg[2], sg[0], "camera", sg[3])
+                self.fusion.add_sighting(self._with_guard(sg[1], sg[2]), sg[2], sg[0], "camera", sg[3])
         M = self._room_to_head(now)
         n_imu = M @ measured_vector(st["q"]) if (imu_ok and M is not None) else None
         up = M @ np.array([0.0, 0.0, 1.0]) if M is not None else None      # room vertical, head axes
