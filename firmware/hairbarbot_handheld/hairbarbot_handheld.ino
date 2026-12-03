@@ -95,6 +95,9 @@ const int PIN_VACUUM  = -1;   // vacuum relay
 const int PIN_OK_LED  = 16;   // onboard LED (net IO_16/LED): on = cutting allowed at this spot
 
 const bool RELAY_ACTIVE_LOW = false;   // set true if your relay turns on with a LOW input
+// false only while the IMU isn't wired yet (bench mode: python app.py --port ... --bench).
+// Set back to true once the BNO085 is connected.
+const bool REQUIRE_IMU = false;
 
 static_assert(ENC_B_PIN < 32, "ENC_B_PIN must be GPIO0-31 for the fast register read");
 
@@ -436,7 +439,7 @@ void loop() {
 
   // 2. clipper = trigger held AND both pads pressed AND fresh permit from the laptop AND ready
   bool want = state == ST_READY && triggerHeld() && padsPressed() && millis() < permitUntil &&
-              millis() - lastRxMs < HEARTBEAT_MS && imuOk();
+              millis() - lastRxMs < HEARTBEAT_MS && (imuOk() || !REQUIRE_IMU);
   if (want != clipperOn) setClipper(want);
 
   // 3. guard

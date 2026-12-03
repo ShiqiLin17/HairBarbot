@@ -56,8 +56,13 @@ class ControllerError(Exception):
 class Controller:
     CAMERA_LOST_S = 1.0                     # face out of view this long while cutting -> clipper pauses
 
-    def __init__(self, link, sim=False, profile=None, camera=None):
+    def __init__(self, link, sim=False, profile=None, camera=None, bench=False):
         orientation.reset_zones()
+        # Bench mode (no IMU yet): the operator picks the spot in the dashboard instead of the sensors
+        # finding it. The real guard, force pads and permit all run as normal.
+        self.bench = bench
+        self.bench_spot = None              # (yaw, pitch) picked in the dashboard
+        self.bench_pads = False             # True: treat both pads as pressed (pads not wired)
         self.profile = profile              # head shape: average, measured, or a 3D scan (vision/head_profile.py)
         self.locator = SurfaceLocator(profile)
         self.fusion = CutterFusion(self.locator)   # IMU + ArUco tag sightings
@@ -204,6 +209,13 @@ class Controller:
 
     def calib_default(self):
         """Simulation only: use the simulator's true mounting instead of touching spots."""
+        if self.bench:
+            self._require("IDLE", "READY", "DONE", "CALIBRATING")
+            self.M, self.calib_err, self.R_cam0 = np.eye(3), None, None
+            self.fusion.reset()
+            self.state, self.message = "READY", "Bench mode: no calibration needed. Choose a haircut, then pick a spot."
+            self._log("Bench mode: calibration skipped")
+            return
         if not self.sim:
             raise ControllerError("Only available in simulation.")
         self._require("IDLE", "READY", "DONE", "CALIBRATING")
@@ -320,7 +332,26 @@ class Controller:
             except Exception:
                 traceback.print_exc()
 
+    def set_bench_spot(self, yaw=None, pitch=None, pads=None):
+        """Bench mode only: pretend the cutter is at this spot (None = lifted off the head)."""
+        if not self.bench:
+            raise ControllerError("Only available in bench mode (python app.py --port ... --bench).")
+        if pads is not None:
+            self.bench_pads = bool(pads)
+            self._log("Bench: pads " + ("pretend pressed" if self.bench_pads else "read from the sensors"))
+        if yaw is None and pitch is None:
+            if pads is None:
+                self.bench_spot = None
+            return
+        yaw, pitch = float(yaw), float(pitch)
+        if not (-180.0 <= yaw <= 180.0 and 0.0 <= pitch <= 130.0):
+            raise ControllerError("Spot out of range.")
+        self.bench_spot = (yaw, pitch)
+        self._log(f"Bench: cutter at the {region_name(yaw, pitch)}")
+
     def _update_pads(self, fsr, now):
+        if self.bench and self.bench_pads:
+            fsr = (4095, 4095)
         for k in range(2):
             v = fsr[k]
             if self._pads[k] and v < config.FSR_OFF:
@@ -352,7 +383,10 @@ class Controller:
         M = self._room_to_head(now)
         n_imu = M @ measured_vector(st["q"]) if (imu_ok and M is not None) else None
         up = M @ np.array([0.0, 0.0, 1.0]) if M is not None else None      # room vertical, head axes
-        loc, self.loc_source, disagree = self.fusion.locate(n_imu, self.seated, now, up)
+        if self.bench:
+            loc, self.loc_source, disagree = self.bench_spot, ("picked" if self.bench_spot else None), None
+        else:
+            loc, self.loc_source, disagree = self.fusion.locate(n_imu, self.seated, now, up)
         self.loc = loc
         camera_lost = (self.camera is not None and self.R_cam0 is not None
                        and getattr(self, "_camera_lost_since", None) is not None
@@ -472,6 +506,8 @@ class Controller:
             "message": self.message,
             "busy": self.busy,
             "sim": self.sim,
+            "bench": {"on": self.bench, "pads": self.bench_pads,
+                      "spot": list(self.bench_spot) if self.bench_spot else None} if self.bench else None,
             "machine": {k: v for k, v in st.items()},
             "fault": self.link.last_fault,
             "location": ({"yaw": round(float(loc[0]), 1), "pitch": round(float(loc[1]), 1),

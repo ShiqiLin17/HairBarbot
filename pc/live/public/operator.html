@@ -87,6 +87,24 @@
         <button class="b" id="finishBtn">Finish haircut</button>
         <button class="b" id="resetBtn">Reset after stop</button>
       </div>
+      <div id="benchTools" hidden>
+        <p class="small"><b>Bench mode</b> (no IMU): pick where the cutter is. The real guard moves to that
+          spot's length while both pads are pressed.</p>
+        <div class="btns">
+          <button class="b" id="benchSkip">Skip calibration (bench)</button>
+          <button class="b" id="benchPads">Pretend pads pressed: off</button>
+        </div>
+        <div class="btns" id="benchSpots">
+          <button class="b" data-y="0" data-p="0">Top</button>
+          <button class="b" data-y="0" data-p="35">Front</button>
+          <button class="b" data-y="90" data-p="65">Left side</button>
+          <button class="b" data-y="-90" data-p="65">Right side</button>
+          <button class="b" data-y="180" data-p="60">Back</button>
+          <button class="b" data-y="180" data-p="105">Nape</button>
+          <button class="b" data-y="0" data-p="60">Face (no-cut)</button>
+          <button class="b" id="benchLift">Lift off</button>
+        </div>
+      </div>
       <div class="btns" id="simTools" hidden>
         <button class="b" id="defBtn">Skip calibration (sim)</button>
         <button class="b" id="trigBtn">Toggle trigger (sim)</button>

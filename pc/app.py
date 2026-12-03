@@ -38,7 +38,7 @@ def make_profile(spec):
 
 
 def create_app(sim=True, port=None, speedup=1.0, head=None, camera=None, sim_camera=True, sim_tags=True,
-               imu_drift=2.0):
+               imu_drift=2.0, bench=False):
     profile = make_profile(head)
     cam = None
     if sim:
@@ -53,7 +53,7 @@ def create_app(sim=True, port=None, speedup=1.0, head=None, camera=None, sim_cam
     if camera is not None:
         from camera_head import CameraHead
         cam = CameraHead(camera, profile)
-    ctl = Controller(link, sim=sim, profile=profile, camera=cam)
+    ctl = Controller(link, sim=sim, profile=profile, camera=cam, bench=bench)
     app = Flask(__name__)
     app.config["ctl"] = ctl
 
@@ -153,6 +153,12 @@ def create_app(sim=True, port=None, speedup=1.0, head=None, camera=None, sim_cam
         ctl.calib_default()
         return ok()
 
+    @app.post("/api/bench/spot")
+    def bench_spot():
+        b = request.get_json(force=True) or {}
+        ctl.set_bench_spot(b.get("yaw"), b.get("pitch"), b.get("pads"))
+        return ok()
+
     @app.post("/api/start")
     def start():
         b = request.get_json(force=True)
@@ -201,10 +207,13 @@ if __name__ == "__main__":
     ap.add_argument("--camera", type=int, help="webcam index for camera head tracking, e.g. 0")
     ap.add_argument("--no-sim-camera", action="store_true", help="simulation without the simulated camera")
     ap.add_argument("--no-sim-tags", action="store_true", help="simulation: the camera doesn't see the cutter's tags")
+    ap.add_argument("--bench", action="store_true",
+                    help="no IMU yet: pick the cutter's spot in the operator dashboard; the real guard follows it")
     ap.add_argument("--imu-drift", type=float, default=2.0, help="simulation: IMU heading drift, deg per minute")
     a = ap.parse_args()
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
     app = create_app(sim=a.sim, port=a.port, speedup=a.speedup, head=a.head, camera=a.camera,
-                     sim_camera=not a.no_sim_camera, sim_tags=not a.no_sim_tags, imu_drift=a.imu_drift)
-    print(f"HairBarbot controller on http://localhost:{a.http}  ({'SIMULATION' if a.sim else 'REAL BOARD'})")
+                     sim_camera=not a.no_sim_camera, sim_tags=not a.no_sim_tags, imu_drift=a.imu_drift,
+                     bench=a.bench)
+    print(f"HairBarbot controller on http://localhost:{a.http}  ({'SIMULATION' if a.sim else 'REAL BOARD'}{', BENCH MODE' if a.bench else ''})")
     app.run(host="127.0.0.1", port=a.http, threaded=True)

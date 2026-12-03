@@ -93,6 +93,13 @@ npm run demo          # starts the simulated controller + the live app
 - Tests: `cd pc && python -m pytest tests` (about 2 minutes; one test runs a whole simulated haircut).
   The simulated IMU drifts like a real one, so the tests check that the tags correct it.
 
+### No IMU yet: bench mode
+Run `python3 app.py --port PORT --bench` (and `npm start` in `pc/live`). In the operator dashboard,
+**Skip calibration (bench)**, start a haircut in the client app, then click a spot (Top, Nape, Face…): the real
+guard moves to that spot's length while both force pads are pressed (or turn on **Pretend pads pressed**).
+The onboard LED lights when cutting would be allowed. Flash the firmware with `REQUIRE_IMU = false` for this,
+and set it back to `true` once the BNO085 is wired.
+
 ## 1b. Face, head and scalp (webcam + 3D)
 
 ```bash

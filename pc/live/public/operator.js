@@ -138,6 +138,13 @@ function render(s) {
   $("#resetBtn").disabled = st !== "STOPPED";
   $("#finishBtn").disabled = st !== "CUTTING";
   $("#simTools").hidden = !s.sim;
+  $("#benchTools").hidden = !s.bench;
+  if (s.bench) {
+    $("#benchPads").textContent = "Pretend pads pressed: " + (s.bench.pads ? "on" : "off");
+    const sp = s.bench.spot;
+    document.querySelectorAll("#benchSpots [data-y]").forEach((b) =>
+      b.classList.toggle("primary", !!sp && +b.dataset.y === sp[0] && +b.dataset.p === sp[1]));
+  }
 
   // calibration
   const c = s.calibration;
@@ -190,6 +197,12 @@ $("#homeBtn").onclick = () => cmd("home");
 $("#resetBtn").onclick = () => cmd("reset");
 $("#finishBtn").onclick = () => cmd("finish");
 $("#defBtn").onclick = () => cmd("calibDefault");
+$("#benchSkip").onclick = () => cmd("calibDefault");
+$("#benchPads").onclick = () => cmd("benchSpot", { pads: !(state && state.bench && state.bench.pads) });
+$("#benchLift").onclick = () => cmd("benchSpot", {});
+document.querySelectorAll("#benchSpots [data-y]").forEach((b) => {
+  b.onclick = () => cmd("benchSpot", { yaw: +b.dataset.y, pitch: +b.dataset.p });
+});
 $("#trigBtn").onclick = () => cmd("simTrigger");
 $("#faceBtn").onclick = () => cmd("simFace");
 let turnSign = 1;
