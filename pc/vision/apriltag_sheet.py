@@ -1,5 +1,6 @@
 """Exact-size PDF of the cutter's AprilTags (36h11, ids 0 left, 1 right, 2 back).
-Usage: python3 vision/apriltag_sheet.py 40      (black square edge in mm)  -> apriltags_36h11_40mm.pdf
+Usage: python3 vision/apriltag_sheet.py 32      (black square edge in mm; the cut-out with its white
+border is 10/8 of that, so 32 -> 40 mm total). Set TAG_SIZE_MM in config.py to the black square.  -> apriltags_36h11_40mm.pdf
 """
 import sys, cv2, numpy as np
 from reportlab.lib.pagesizes import letter
@@ -13,7 +14,7 @@ W, H = letter
 c = canvas.Canvas(out, pagesize=letter)
 c.setFont("Helvetica-Bold", 13); c.drawString(15*mm, H-18*mm, f"HairBarbot AprilTags 36h11, black square = {size:g} mm")
 c.setFont("Helvetica", 9)
-c.drawString(15*mm, H-24*mm, "Print at 100% / Actual size (NOT 'Fit to page'). Check the bar below is exactly 50 mm.")
+c.drawString(15*mm, H-24*mm, f"Print at 100% / Actual size (NOT 'Fit to page'). Each cut-out (white border included) is {size*10/8:g} mm. Check the bar below is exactly 50 mm.")
 c.drawString(15*mm, H-29*mm, "Cut along the grey line: keep the white border around the black square (the camera needs it).")
 # 50 mm check bar
 y0 = H-42*mm
