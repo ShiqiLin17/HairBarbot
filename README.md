@@ -158,7 +158,7 @@ the breadboard with `firmware/guard_test_maker_esp32`. They're set at the top of
 | IO18 / IO19 / IO23 / IO5 | BNO085 SPI: SCK / MISO / MOSI / CS (PS0 and PS1 tied to 3.3 V) |
 | IO14 / IO33 | BNO085 INT / RST (set the board's Motor and IO switch to IO for M3) |
 | IO16 (onboard LED) | lights when cutting is allowed at this spot |
-| DC jack | 12 V for the 12 V N20 (USB alone runs the ESP32 but not the motor) |
+| DC jack | 6 V adapter (6–16 V works; at 6 V the 12 V N20 runs at about half speed). USB alone runs the ESP32 but not the motor |
 
 - **Not in the schematic yet: trigger, E-stop and clipper relay.** Until they're added, the board can't switch the
   Flowbee: the user runs it and cuts only while the LED (and the app) say it's OK. Add them (set `PIN_TRIGGER`,

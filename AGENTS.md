@@ -23,7 +23,7 @@ Start with [README.md](README.md) for how the hardware, PC controller and iPhone
   the serial protocol `pc/serial_link.py` expects. Keep the two in step.
 - Pins: motor Motor1 IN1 = IO13, IN2 = IO27, `MOTOR_REVERSED = true`; encoder C1 = IO26, C2 = IO25; home switch
   IO32 (or the schematic's Hall switch on IO35); force sensors TOUCH1 IO36, TOUCH2 IO39, TOUCH3 IO34; BNO085 on SPI
-  (SCK 18, MISO 19, MOSI 23, CS 5, INT 14, RST 33); onboard LED IO16. Motor power: 12 V on the DC jack.
+  (SCK 18, MISO 19, MOSI 23, CS 5, INT 14, RST 33); onboard LED IO16. Motor power: 6 V adapter on the DC jack (6–16 V).
 - **Not in the schematic yet:** trigger, E-stop, clipper relay (firmware pins are -1; the LED shows "OK to cut").
 - Guard range for now: **about 13–25 mm** (`GUARD_MIN`/`GUARD_MAX` in both `pc/config.py` and the firmware).
   Write guard lengths as approximate values, never as exact unit conversions like 12.7 or 44.45 mm

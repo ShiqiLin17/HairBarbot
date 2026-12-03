@@ -14,7 +14,8 @@
 
   Arduino IDE: board "ESP32 Dev Module" (esp32 by Espressif). The Maker-ESP32's USB-serial chip carries
   Serial over the Micro USB port. Library Manager: "Adafruit BNO08x" (+ its dependencies).
-  POWER: the motor driver runs from the DC jack (12 V for the 12 V N20). USB alone runs the ESP32 only.
+  POWER: the motor driver runs from the DC jack (6-16 V; the team uses a 6 V adapter: the 12 V N20 runs at
+  about half speed). USB alone runs the ESP32 only.
 
   Serial (USB): 115200 baud, one command per line
     PC -> board
