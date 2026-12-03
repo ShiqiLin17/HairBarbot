@@ -40,7 +40,7 @@ CONTACT_SETTLE_S = 0.15        # both pads must be pressed this long before the 
 #   z = INTO the scalp (same as CLIP_AXIS), x = toward the back of the Flowbee (hose side), y = z cross x
 # The numbers below are PLACEHOLDERS: measure them from Carlos's CAD once the tag plates are final.
 TAG_DICT = "DICT_APRILTAG_36h11"   # AprilTag 36h11 (the team uses AprilTags), ids 0-2
-TAG_SIZE_MM = 32.0             # BLACK square edge (mm). The printed tag is 40 mm with its white border (fits the 40 mm plate)
+TAG_SIZE_MM = 40.0             # BLACK square edge (mm), as printed (docs/apriltags_36h11_40mm.pdf; about 50 mm with the white border)
 TAG_REF_GUARD_MM = GUARD_MIN   # guard length the TAGS positions were measured at
 TAGS = {
     0: {"name": "left",  "center": (-10.0, -35.0, -30.0), "normal": (0.0, -1.0, 0.0), "up": (0.0, 0.0, -1.0)},

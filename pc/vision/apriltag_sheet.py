@@ -1,6 +1,6 @@
 """Exact-size PDF of the cutter's AprilTags (36h11, ids 0 left, 1 right, 2 back).
-Usage: python3 vision/apriltag_sheet.py 32      (black square edge in mm; the cut-out with its white
-border is 10/8 of that, so 32 -> 40 mm total). Set TAG_SIZE_MM in config.py to the black square.  -> apriltags_36h11_40mm.pdf
+Usage: python3 vision/apriltag_sheet.py 40      (black square edge in mm; the cut-out with its white
+border is 10/8 of that, so 40 -> 50 mm total). Set TAG_SIZE_MM in config.py to the black square.  -> apriltags_36h11_40mm.pdf
 """
 import sys, cv2, numpy as np
 from reportlab.lib.pagesizes import letter
