@@ -9,7 +9,7 @@ the cutter is on and moves the guard to the length that spot needs. The clipper 
 sitting flat on the head, in the right place, with the guard at the right length.
 
 > Design history: a big "halo" robot → handheld with a headband → handheld with rollers that rolled over the head →
-> **now: pick up and place, with force sensors and ArUco tags** (Nov 2026). Older versions are in the git history.
+> **now: pick up and place, with force sensors and AprilTags (36h11)** (Nov 2026). Older versions are in the git history.
 > The guard drive options (D2.2 screw, C3/C4 scissor) are compared in
 > [docs/guard-drive-options.pdf](docs/guard-drive-options.pdf) (Carlos).
 
@@ -30,7 +30,7 @@ Full explanation: **[docs/cutter-tracking.md](docs/cutter-tracking.md)**. In sho
    the back of the head, but its heading drifts slowly and it's only right when the cutter is seated flat.
 2. **Two force sensors (FSRs) in the scalp face** (top-left and bottom-right). Both pressed = the cutter is
    sitting flat on the head. One or none = it's lifted or rocked, so the clipper stays off.
-3. **ArUco tags on the cutter** (left, right and rear plates). The camera that tracks the face also sees the tags,
+3. **AprilTags (36h11) on the cutter** (left, right and rear plates). The camera that tracks the face also sees the tags,
    so it knows where the cutter touches the head in mm. Very accurate while visible; can't see the back of the head.
 
 How they combine: **tags visible → the tags give the spot**, and each sighting corrects the IMU's drift and
@@ -49,11 +49,11 @@ firmware/hairbarbot_handheld/  full firmware for a haircut (Maker-ESP32): guard 
 firmware/guard_test_maker_esp32/  the team's bench test that got the guard mechanism working (serial commands)
 pc/app.py                      controller + API (python app.py --sim  /  --port /dev/cu.usbmodem...)
 pc/controller.py               50 Hz loop: seated? -> where -> length -> clipper allowed? -> coverage map
-pc/cutter_tracking.py          combines the IMU with ArUco tag sightings (and corrects the IMU's drift)
+pc/cutter_tracking.py          combines the IMU with AprilTag sightings (and corrects the IMU's drift)
 pc/orientation.py              quaternion math, calibration (Kabsch), no-cut zones (face, ears), head-shape lookups
 pc/styles.py                   hairstyles: length per region + fade (e.g. "Fade 2 cm -> 4 cm")
 pc/serial_link.py              serial protocol to the ESP32 + a full simulator (fake board + fake user placing the cutter)
-pc/vision/cutter_tags.py       find the cutter's ArUco tags in a picture; print the tags
+pc/vision/cutter_tags.py       find the cutter's AprilTags (36h11) in a picture; print the tags
 pc/vision/head_scalp.py        webcam: find the face, estimate head pose, draw where the scalp is
 pc/vision/head_profile.py      head sizes (ANSUR II averages, your measurement, or a 3D scan) + startup menu
 pc/vision/face_mesh.py         MediaPipe 478-point face mesh (tracks turned heads)
@@ -175,7 +175,7 @@ the breadboard with `firmware/guard_test_maker_esp32`. They're set at the top of
 - **IMU mounting:** mount the BNO085 so its Z axis points from the cutter toward the scalp. Otherwise change
   `CLIP_AXIS` in `pc/config.py`. The firmware uses its *game rotation vector* (no compass), so the motor's
   magnet can't disturb it; the tags correct its slow heading drift.
-- **ArUco tags:** `python3 pc/vision/cutter_tags.py --print tags.png`, print at 100%, check the 50 mm bar, glue
+- **AprilTags (36h11):** `python3 pc/vision/cutter_tags.py --print tags.png`, print at 100%, check the 50 mm bar, glue
   them on the tag plates. Then measure where each tag sits on the cutter (from the CAD) into `TAGS` in
   `pc/config.py` (the numbers there now are placeholders).
 

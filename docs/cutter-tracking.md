@@ -18,7 +18,7 @@ three sensors:
 |---|---|---|---|
 | **IMU** (BNO085 on the cutter) | which way is the cutter pointing? → which spot (when seated) | works anywhere, incl. the back of the head; 100 Hz | heading drifts slowly; wrong if the cutter isn't flat |
 | **2 force sensors** (FSRs in the scalp face, top-left + bottom-right) | is the cutter actually sitting flat on the head? | cheap, instant, simple | says nothing about *where* |
-| **ArUco tags** (3 plates: left, right, rear) seen by the camera | where is the cutter relative to the head, in mm? | accurate, no drift | only when the camera sees a tag *and* the face; not at the back |
+| **AprilTags (36h11)** (3 plates: left, right, rear) seen by the camera | where is the cutter relative to the head, in mm? | accurate, no drift | only when the camera sees a tag *and* the face; not at the back |
 
 > A note on "orientation only": the old method never actually relied on rolling. It relied on the cutter
 > pointing along the scalp's surface normal, which is true whenever it's **seated flat**. The force pads now
@@ -90,7 +90,7 @@ guide, Dec 1). Things to settle:
 - **Frame mapping:** the saved FLAME head / ARKit face frame → HairBarbot head axes (axis directions and where
   the origin is). A quick check: send the cutter's position at the crown, the left ear and the nose tip and
   confirm `/api/state` reports yaw/pitch ≈ (0, 0), (90, 90), (0, ~100).
-- **Tag layout:** use the same dictionary (`DICT_4X4_50`), ids (0 left, 1 right, 2 rear) and positions as
+- **Tag layout:** use the same dictionary (`DICT_APRILTAG_36h11`), ids (0 left, 1 right, 2 rear) and positions as
   `TAGS` in `pc/config.py`, so there's one source of truth.
 - **Latency:** sightings older than `MARKER_FRESH_S` (0.25 s) are ignored.
 - Later the same JSON can go over Bluetooth instead of Wi-Fi (`CutterConnection` in the user app).
