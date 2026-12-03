@@ -4,12 +4,12 @@ import { createHeadView, lengthColor } from "./head3d.js";
 const $ = (s) => document.querySelector(s);
 const REGIONS = ["top", "front", "sides", "back", "nape"];
 const socket = io();
-let styles = {}, gmin = 12.7, gmax = 44.45, current = "fade25", state = null;
+let styles = {}, gmin = 13, gmax = 25, current = "fade25", state = null;
 let showPick = true, prevState = null;
 let previewKey = "", previewTimer = null;
 
 const view = createHeadView($("#view"));
-$("#legendBar").style.background = `linear-gradient(90deg, ${lengthColor(12.7)}, ${lengthColor(44.45)})`;
+$("#legendBar").style.background = `linear-gradient(90deg, ${lengthColor(13)}, ${lengthColor(25)})`;
 
 // ---------------------------------------------------------------- helpers
 function toast(text) {

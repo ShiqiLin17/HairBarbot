@@ -16,7 +16,7 @@ from orientation import max_pitch
 REGIONS = ["top", "front", "sides", "back", "nape"]
 
 STYLES = {
-    # Lengths must fit the guard's range (config.GUARD_MIN..GUARD_MAX = 1/2" to 1-3/4", 12.7..44.45 mm).
+    # Lengths must fit the guard's range (config.GUARD_MIN..GUARD_MAX: about 13 to 25 mm for now).
     "even20": {
         "name": "Even 2 cm",
         "desc": "2 cm all over. A simple, tidy trim.",
@@ -24,33 +24,33 @@ STYLES = {
         "fade_to": None,
     },
     "fade25": {
-        "name": "Fade 2 cm → 4 cm",
-        "desc": "4 cm on top, fading down to 2 cm at the neck and sides.",
-        "lengths": {"top": 40, "front": 40, "sides": 40, "back": 40, "nape": 20},
-        "fade_to": 20,
+        "name": "Fade 1.5 cm → 2.5 cm",
+        "desc": "2.5 cm on top, fading down to 1.5 cm at the neck and sides.",
+        "lengths": {"top": 25, "front": 25, "sides": 25, "back": 25, "nape": 15},
+        "fade_to": 15,
     },
     "buzz": {
         "name": "Short all over",
-        "desc": "The shortest guard (1.3 cm) everywhere. Simplest and fastest.",
+        "desc": "The shortest guard (about 1.3 cm) everywhere. Simplest and fastest.",
         "lengths": {"top": 13, "front": 13, "sides": 13, "back": 13, "nape": 13},
         "fade_to": None,
     },
     "classic": {
         "name": "Classic short",
         "desc": "Longer on top, short and tidy on the sides and back.",
-        "lengths": {"top": 28, "front": 28, "sides": 16, "back": 16, "nape": 13},
+        "lengths": {"top": 25, "front": 25, "sides": 16, "back": 16, "nape": 13},
         "fade_to": None,
     },
     "fade": {
         "name": "Fade",
         "desc": "Longer on top, sides and back fade down to the shortest guard at the bottom.",
-        "lengths": {"top": 30, "front": 30, "sides": 20, "back": 20, "nape": 13},
+        "lengths": {"top": 25, "front": 25, "sides": 18, "back": 18, "nape": 13},
         "fade_to": 13,
     },
-    "trim": {
-        "name": "Long trim",
-        "desc": "Takes a little off a longer haircut and evens it out.",
-        "lengths": {"top": 44, "front": 40, "sides": 35, "back": 35, "nape": 25},
+    "even25": {
+        "name": "Even 2.5 cm",
+        "desc": "The longest guard (2.5 cm) everywhere. Good for a first test.",
+        "lengths": {"top": 25, "front": 25, "sides": 25, "back": 25, "nape": 25},
         "fade_to": None,
     },
 }

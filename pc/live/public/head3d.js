@@ -245,6 +245,6 @@ export function createHeadView(container, { follow = true, gmin = 3, gmax = 60 }
   return api;
 }
 
-export function lengthColor(v, gmin = 12.7, gmax = 44.45) {
+export function lengthColor(v, gmin = 13, gmax = 25) {
   return "#" + HAIR_SHORT.clone().lerp(HAIR_LONG, Math.pow(Math.max(0, Math.min(1, (v - gmin) / (gmax - gmin))), 0.7)).getHexString();
 }

@@ -59,7 +59,7 @@ function drawChart(canvas, series, { min, max, band, limit }) {
   });
 }
 function charts() {
-  drawChart($("#guardChart"), [{ key: "need", color: css("--accent") }, { key: "guard", color: css("--data") }], { min: 10, max: 46, band: { key: "need", w: 1.0 } });
+  drawChart($("#guardChart"), [{ key: "need", color: css("--accent") }, { key: "guard", color: css("--data") }], { min: 10, max: 27, band: { key: "need", w: 1.0 } });
   drawChart($("#padChart"), [{ key: "padA", color: css("--data") }, { key: "padB", color: css("--accent") }, { key: "padOn", color: css("--muted") }], { min: 0, max: 2500 });
   requestAnimationFrame(charts);
 }

@@ -1,7 +1,7 @@
 # HairBarbot — smart haircutter (BU robotics class, Lab 3)
 
 **The cutter is a Flowbee** (vacuum clipper) with a motorized **outer guard**. The guard slides on printed rails
-and sets how long the hair is left: **1/2" to 1-3/4" (12.7–44.45 mm)**. The user **picks the cutter up and
+and sets how long the hair is left: about **1/2" to 1-3/4"** by design, **about 13–25 mm for now** (the bench-tested limit). The user **picks the cutter up and
 places it** on the head, one spot at a time (it doesn't roll over the head).
 
 In the **app** the user picks a hairstyle, for example **"Fade 2 cm → 4 cm"**. HairBarbot works out which spot
@@ -44,9 +44,9 @@ directions and points into spots.
 ## What's in the repo
 
 ```
-firmware/hairbarbot_handheld/  XIAO ESP32-S3 firmware: guard drive (D2.2 screw or C3/C4 servo), BNO085, 2 force
-                               pads, trigger, E-stop, clipper relay
-firmware/bench_test/           test each part on its own while wiring
+firmware/hairbarbot_handheld/  full firmware for a haircut (Maker-ESP32): guard drive, BNO085, force pads, clipper permit,
+                               serial link to the laptop controller
+firmware/guard_test_maker_esp32/  the team's bench test that got the guard mechanism working (serial commands)
 pc/app.py                      controller + API (python app.py --sim  /  --port /dev/cu.usbmodem...)
 pc/controller.py               50 Hz loop: seated? -> where -> length -> clipper allowed? -> coverage map
 pc/cutter_tracking.py          combines the IMU with ArUco tag sightings (and corrects the IMU's drift)
@@ -144,23 +144,25 @@ flattens it to a few mm and scans far better than shiny or wet hair.
 The import subtracts 3 mm for the cap and flattened hair (`--cap`) and assumes the scan is upright with Y up,
 as phone AR scans are (`--up z` otherwise).
 
-## 2. Electronics (XIAO ESP32-S3 in the sensor box on the cutter)
+## 2. Electronics (Maker-ESP32 in the sensor box on the cutter)
 
-Check these against Kirsten's wiring before powering up. Pins are set at the top of the firmware.
+Pins follow the team's **"BarBot Cutter Electronics" schematic (BarBotSchematicV3)**; the guard pins were proven on
+the breadboard with `firmware/guard_test_maker_esp32`. They're set at the top of the firmware.
 
-| XIAO pin | Connects to |
+| Maker-ESP32 pin | Connects to |
 |-----------|-------------|
-| D0 (A0) / D1 (A1) | force pads A (top-left) / B (bottom-right): FSR from 3V3 to the pin, 10 kΩ from the pin to GND |
-| D4 / D5 | I²C SDA / SCL: BNO085 IMU (address 0x4A) |
-| D2 | home switch at the SHORT end (1/2"), other side to GND |
-| D3 | N20 motor encoder, channel A |
-| D6 / D7 | motor driver IN1 / IN2 (DRV8833 or similar) for the N20 screw motor |
-| D8 | trigger switch pole 1 → GND (held = LOW) |
-| D9 | E-stop contact B chain → GND (LOW = OK; a broken wire reads as pressed) |
-| D10 | clipper relay control, wired **through E-stop contact A and trigger pole 2** |
+| Motor1 output (IO13 / IO27) | N20 guard motor M1 / M2 (onboard driver) |
+| IO26 / IO25 | N20 encoder C1 / C2 (encoder powered from 3.3 V) |
+| IO32 | home switch at the SHORT end, other side to GND (not in the schematic; the schematic's Hall switch on IO35 can be used instead: `HOME_PIN = 35`) |
+| IO36 / IO39 (/ IO34) | force sensors TOUCH1 / TOUCH2 (/ TOUCH3): FSR to 3.3 V, resistor to GND |
+| IO18 / IO19 / IO23 / IO5 | BNO085 SPI: SCK / MISO / MOSI / CS (PS0 and PS1 tied to 3.3 V) |
+| IO14 / IO33 | BNO085 INT / RST (set the board's Motor and IO switch to IO for M3) |
+| IO16 (onboard LED) | lights when cutting is allowed at this spot |
+| DC jack | 12 V for the 12 V N20 (USB alone runs the ESP32 but not the motor) |
 
-- **Servo build (C3/C4 scissor):** set `GUARD_DRIVE DRIVE_SERVO` in the firmware. The servo goes on D6, D7 can
-  then drive a vacuum relay. Measure the servo angle at a few guard lengths and fill in `SERVO_TABLE`.
+- **Not in the schematic yet: trigger, E-stop and clipper relay.** Until they're added, the board can't switch the
+  Flowbee: the user runs it and cuts only while the LED (and the app) say it's OK. Add them (set `PIN_TRIGGER`,
+  `PIN_ESTOP`, `PIN_CLIPPER` in the firmware) **before any test on a person**.
 - **Mains:** switch the clipper with an enclosed low-voltage outlet relay (e.g. IoT Power Relay) on a GFCI strip.
   Never hand-wire 120 V. Have RASTIC check it before first power-up.
 - **IMU mounting:** mount the BNO085 so its Z axis points from the cutter toward the scalp. Otherwise change
@@ -170,25 +172,23 @@ Check these against Kirsten's wiring before powering up. Pins are set at the top
   them on the tag plates. Then measure where each tag sits on the cutter (from the CAD) into `TAGS` in
   `pc/config.py` (the numbers there now are placeholders).
 
-Libraries (Arduino Library Manager): **Adafruit BNO08x** (servo build: **ESP32Servo**).
-Board: **XIAO_ESP32S3** ("esp32 by Espressif" in Boards Manager), USB CDC On Boot: Enabled.
+Arduino IDE: board **ESP32 Dev Module** ("esp32 by Espressif" in Boards Manager). Library: **Adafruit BNO08x**.
+From the terminal: `arduino-cli compile --fqbn esp32:esp32:esp32 <folder>` then
+`arduino-cli upload -p /dev/cu.usbserial-XXXX --fqbn esp32:esp32:esp32 <folder>`.
 
 ## 3. Bring-up order (one thing at a time)
-1. Flash `firmware/bench_test`.
-2. Switches: `s` shows home switch, trigger, E-stop.
-3. Guard motor: `m 150 300` should make the guard longer, `m -150 300` shorter, and print encoder counts.
-   Measure the guard with calipers to get counts per mm, then set `GEAR_RATIO` / `ENC_PPR` / `HOME_MM` /
-   `PWM_MIN` in the firmware (all marked MEASURE).
-4. Force pads: `f` prints both pads for 5 s. Note the numbers in the air, resting on a head and pressed, and set
-   `FSR_ON` / `FSR_OFF` in `pc/config.py` between "in the air" and "resting".
-5. IMU: `i` prints the quaternion (turn the cutter and watch it change).
-6. Relay with the clipper **unplugged** first (`C` / `c`, listen for the click).
-7. Tags: `python3 pc/vision/cutter_tags.py --camera 0` should draw the cutter's axes on the tags.
-8. Flash `firmware/hairbarbot_handheld`, then run the controller and `npm start` in `pc/live`:
+1. Flash `firmware/guard_test_maker_esp32` and follow its commands (`HELP`): `M119` for the switch, encoder and
+   force sensors, `M100 S60 P500` to check the motor direction, `G28` to home, `G1 X20` to move.
+   Use `M92` to find counts per mm (measure with calipers), and note `PWM_MIN` and `HOME_MM`.
+2. Copy those numbers into `firmware/hairbarbot_handheld` (marked MEASURE), and the force-pad readings (in the
+   air / resting on a head) into `FSR_ON` / `FSR_OFF` in `pc/config.py`.
+3. Tags: `python3 pc/vision/cutter_tags.py --camera 0` should draw the cutter's axes on the tags.
+4. Flash `firmware/hairbarbot_handheld`, then run the controller and `npm start` in `pc/live`:
    ```
-   python3 app.py --port <your port> --camera 0 --head female        # or male, "57 cm", vision/profiles/<you>.json
+   python3 app.py --port /dev/cu.usbserial-XXXX --camera 0 --head female   # or male, "57 cm", vision/profiles/<you>.json
    ```
    `--camera 0` turns on head tracking and the tag sightings (webcam on the table, facing the user).
+   The firmware prints `ERR IMU not found` at start-up if the BNO085's SPI wiring is off.
 
 ## 4. Calibrate on each user
 In the operator dashboard: **Start calibration** → for each spot (top, back, left, right), place the cutter flat
@@ -200,9 +200,9 @@ the IMU's error, so a rough calibration is fine.
 ## 5. Safety layers (keep all of them)
 | Layer | Where | What it does |
 |-------|-------|--------------|
-| E-stop contact A | hardware | cuts clipper power directly |
-| Trigger pole 2 | hardware | clipper can't run unless the user holds the trigger, even if the code freezes |
-| E-stop contact B | firmware | fault: clipper off, guard goes to its longest length |
+| E-stop contact A | hardware (**not wired yet**) | cuts clipper power directly |
+| Trigger pole 2 | hardware (**not wired yet**) | clipper can't run unless the user holds the trigger, even if the code freezes |
+| E-stop contact B | firmware (**not wired yet**) | fault: clipper off, guard stops |
 | Force pads | firmware + PC | clipper off unless BOTH pads are pressed (the cutter is on the head) |
 | Permit lease | firmware | the laptop must re-allow the clipper every 20 ms; if it stops, the clipper is off within 150 ms |
 | Guard jam | firmware | motor driven but the encoder doesn't move → fault (screw drive) |
@@ -217,7 +217,7 @@ Testing: mannequin heads and balloons until RASTIC signs off. First human tests:
 ## 6. Things you'll tune
 - `pc/config.py` — `FSR_ON` / `FSR_OFF`, the tag positions `TAGS` and size `TAG_SIZE_MM`, `GUARD_TOL`,
   `MARKER_GAIN` (how fast tags correct the IMU), `LOC_DISAGREE_DEG`, coverage settings.
-- `pc/styles.py` — add hairstyles from the barber interviews (each = 5 lengths + optional fade, 12.7–44.45 mm).
+- `pc/styles.py` — add hairstyles from the barber interviews (each = 5 lengths + optional fade, about 13–25 mm for now).
 - `pc/orientation.py` — the no-cut zone table (`ZONE_YAW` / `ZONE_PITCH`).
 - Firmware — everything marked MEASURE once the motor/servo arrives.
 

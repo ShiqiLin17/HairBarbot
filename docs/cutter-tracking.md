@@ -116,5 +116,5 @@ Things to settle:
   Bigger tags or more plates if needed.
 - **Guard speed vs. workflow:** with D2.2 (~5 mm/s) the user waits while the guard adjusts at a new region.
   Fine if the length only changes between regions (Carlos's question 1).
-- **Hardware list:** this code follows Carlos's sensor box (XIAO ESP32-S3 + BNO085). Our scrum email to
-  Prof. Sebesta mentioned other parts, but the course isn't ordering for us, so we use what we have; adjust the pins and IMU library if the parts on hand differ.
+- **Hardware:** the board is the Maker-ESP32 from the team's schematic (BarBotSchematicV3), with the BNO085 on SPI.
+  The schematic has no trigger, E-stop or clipper relay yet.

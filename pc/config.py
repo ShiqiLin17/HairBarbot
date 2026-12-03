@@ -1,6 +1,6 @@
 """HairBarbot cutter settings. Units: degrees, millimeters, seconds.
 
-Guard limits MUST match the firmware (hairbarbot_handheld.ino).
+Guard limits MUST match the firmware (firmware/hairbarbot_handheld/hairbarbot_handheld.ino).
 
 Design (Nov 2026): the cutter is PICKED UP AND PLACED on the head at one spot after another (it does not
 roll). Where it is comes from three things (see docs/cutter-tracking.md):
@@ -10,12 +10,13 @@ roll). Where it is comes from three things (see docs/cutter-tracking.md):
 """
 
 # ---- Hardware connection
-SERIAL_PORT = "/dev/ttyUSB0"   # Windows: "COM3", Mac: "/dev/cu.usbmodemXXXX" (XIAO ESP32-S3 over USB)
+SERIAL_PORT = "/dev/ttyUSB0"   # Maker-ESP32 over Micro USB. Mac: "/dev/cu.usbserial-XXXX", Windows: "COM3"
 BAUD = 115200
 
 # ---- Guard (outer guard on the Flowbee = hair length left after cutting)
-# Carlos's guard drive moves the outer guard from 1/2" to 1-3/4" (31.75 mm of stroke).
-GUARD_MIN, GUARD_MAX = 12.7, 44.45
+# The D2.2 screw drive is designed for about 1/2" to 1-3/4". For now the bench-tested limit is 25 mm,
+# and the shortest length is just past the home switch (about 13 mm). Same numbers as the firmware.
+GUARD_MIN, GUARD_MAX = 13.0, 25.0
 
 # ---- IMU on the cutter
 # Direction the cutter points INTO the scalp, in the IMU's own axes.

@@ -145,11 +145,11 @@ def test_stop_and_reset():
     assert r.status_code == 200 and r.get_json()["status"]["state"] == "READY"
 
 
-def test_fade_2_to_4_cm_style():
+def test_fade_style():
     st = STYLES["fade25"]
-    assert guard_length(0, 0, st["lengths"], st["fade_to"]) == 40                    # crown: 4 cm
-    assert abs(guard_length(180, 104, st["lengths"], st["fade_to"]) - 20) < 0.5     # bottom of the back: 2 cm
-    assert abs(guard_length(90, 74, st["lengths"], st["fade_to"]) - 20) < 2.0       # just above the ear: ~2 cm
+    assert guard_length(0, 0, st["lengths"], st["fade_to"]) == 25                    # crown: 2.5 cm
+    assert abs(guard_length(180, 104, st["lengths"], st["fade_to"]) - 15) < 0.5     # bottom of the back: 1.5 cm
+    assert abs(guard_length(90, 74, st["lengths"], st["fade_to"]) - 15) < 2.0       # just above the ear: ~1.5 cm
 
 
 def test_status_line_from_the_board():
