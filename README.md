@@ -153,7 +153,7 @@ the breadboard with `firmware/guard_test_maker_esp32`. They're set at the top of
 |-----------|-------------|
 | Motor1 output (IO13 / IO27) | N20 guard motor M1 / M2 (onboard driver) |
 | IO26 / IO25 | N20 encoder C1 / C2 (encoder powered from 3.3 V) |
-| IO32 | home switch at the SHORT end, other side to GND (not in the schematic; the schematic's Hall switch on IO35 can be used instead: `HOME_PIN = 35`) |
+| (none) | no home switch: the guard homes against its shortest end (hard stop), `HOME_PIN = -1`. To add one later: switch on IO32 to GND (`HOME_PIN = 32`) or the schematic's Hall switch on IO35 (`HOME_PIN = 35`) |
 | IO36 / IO39 (/ IO34) | force sensors TOUCH1 / TOUCH2 (/ TOUCH3): FSR to 3.3 V, resistor to GND |
 | IO18 / IO19 / IO23 / IO5 | BNO085 SPI: SCK / MISO / MOSI / CS (PS0 and PS1 tied to 3.3 V) |
 | IO14 / IO33 | BNO085 INT / RST (set the board's Motor and IO switch to IO for M3) |

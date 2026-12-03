@@ -74,10 +74,13 @@ const bool USE_THIRD_PAD = false;   // true: all three pads must press (pad B re
 const int IMU_SCK = 18, IMU_MISO = 19, IMU_MOSI = 23, IMU_CS = 5, IMU_INT = 14, IMU_RST = 33;
 // IO14 doubles as a Motor3 pin: set the board's "Motor and IO Switch" to IO for M3.
 
-// Home sensor at the short end. The bench test uses a mechanical switch on IO32 (wired outside the
-// schematic). The schematic also has a Hall switch (A1104, net HALL_OUT) on IO35 with a 10k pull-up:
-// to use that instead, set HOME_PIN = 35. Both read LOW when triggered.
-const int HOME_PIN    = 32;
+// Home sensor at the short end. -1 = no switch (how the team builds it now): homing drives the guard
+// slowly to its shortest end until the encoder stops (the hard stop) and calls that HOME_MM.
+// With a switch: 32 = mechanical switch (bench test), 35 = the schematic's Hall switch (A1104, 10k pull-up).
+// Both read LOW when triggered.
+const int HOME_PIN    = -1;
+const int   HOME_STOP_PWM = 110;           // gentle push into the hard stop (spares the N20 gearbox)
+const unsigned long HOME_STOP_MS = 300;    // no encoder counts for this long = at the hard stop
 
 // Not in the schematic yet. -1 = not wired. While they are -1:
 //   - no trigger: the board treats the trigger as held
@@ -100,7 +103,7 @@ const float LEAD_MM    = 0.7;     // M4 thread
 const float GEAR_RATIO = 100.0;   // MEASURE (copy the value you found with M92 in the bench test)
 const float ENC_PPR    = 7.0;     // MEASURE
 const float COUNTS_PER_MM = ENC_PPR * GEAR_RATIO / LEAD_MM;
-const float HOME_MM    = 12.2;    // MEASURE: guard length when the switch clicks
+const float HOME_MM    = 12.2;    // MEASURE: guard length at home (the hard stop, or where the switch clicks)
 const float GUARD_MIN  = 13.0;    // about 1/2": just past the home switch. Keep in step with pc/config.py
 const float GUARD_MAX  = 25.0;    // limit for now (bench test). Keep in step with pc/config.py
 const bool  MOTOR_REVERSED = true;   // tested on the bench
@@ -168,7 +171,7 @@ bool estopOk() { return PIN_ESTOP < 0 || digitalRead(PIN_ESTOP) == LOW; }
 bool triggerHeld() { return PIN_TRIGGER < 0 || digitalRead(PIN_TRIGGER) == LOW; }
 bool imuOk() { return imuFound && millis() - lastImuMs < 200; }
 bool padsPressed() { return fsrA > FSR_MIN_FW && fsrB > FSR_MIN_FW; }
-bool homePressed() { if (digitalRead(HOME_PIN) != LOW) return false; delay(1); return digitalRead(HOME_PIN) == LOW; }
+bool homePressed() { if (HOME_PIN < 0) return false; if (digitalRead(HOME_PIN) != LOW) return false; delay(1); return digitalRead(HOME_PIN) == LOW; }
 void relay(int pin, bool on) { if (pin >= 0) digitalWrite(pin, (on ^ RELAY_ACTIVE_LOW) ? HIGH : LOW); }
 void setClipper(bool on) {
   clipperOn = on;
@@ -222,15 +225,40 @@ bool runUntilHome(int pwm, bool untilPressed, long needCounts, unsigned long tim
   return true;
 }
 
+// No switch: push gently toward the short end until the encoder stops moving.
+bool runToStop(int pwm, unsigned long timeoutMs) {
+  unsigned long t0 = millis(), lastMoveT = millis();
+  long lastC = readCount();
+  drive(pwm);
+  while (true) {
+    if (!estopOk()) { stopMotor(); fault("ESTOP"); return false; }
+    if (Serial.available() && Serial.peek() == 'S') { Serial.read(); stopMotor(); fault("STOP_CMD"); return false; }
+    long c = readCount();
+    if (c != lastC) { lastC = c; lastMoveT = millis(); }
+    if (millis() - lastMoveT > HOME_STOP_MS) break;                 // stopped: at the hard stop
+    if (millis() - t0 > timeoutMs) { stopMotor(); fault("HOME_TIMEOUT"); return false; }
+    delay(1);
+  }
+  drive(0);                                                         // don't keep pushing on the stop
+  delay(SETTLE_MS);
+  return true;
+}
+
 bool homeGuard() {
   state = ST_HOMING;
   homed = false;
   setClipper(false);
   long backoff = lround(HOME_BACKOFF_MM * COUNTS_PER_MM);
-  if (homePressed() && !runUntilHome(HOME_SLOW_PWM, false, backoff, 5000)) return false;   // already on it: back off
-  if (!runUntilHome(-HOME_FAST_PWM, true, 0, HOME_TIMEOUT_MS)) return false;              // fast toward 1/2"
-  if (!runUntilHome(HOME_SLOW_PWM, false, backoff, 5000)) return false;                   // back off
-  if (!runUntilHome(-HOME_SLOW_PWM, true, 0, 5000)) return false;                         // slow, repeatable click
+  if (HOME_PIN < 0) {
+    if (!runToStop(-HOME_STOP_PWM, HOME_TIMEOUT_MS * 2)) return false;          // slow toward the short end
+    if (!runUntilHome(HOME_SLOW_PWM, false, backoff, 5000)) return false;       // back off 1 mm
+    if (!runToStop(-HOME_STOP_PWM, 5000)) return false;                         // again, for a repeatable stop
+  } else {
+    if (homePressed() && !runUntilHome(HOME_SLOW_PWM, false, backoff, 5000)) return false;   // already on it: back off
+    if (!runUntilHome(-HOME_FAST_PWM, true, 0, HOME_TIMEOUT_MS)) return false;              // fast toward 1/2"
+    if (!runUntilHome(HOME_SLOW_PWM, false, backoff, 5000)) return false;                   // back off
+    if (!runUntilHome(-HOME_SLOW_PWM, true, 0, 5000)) return false;                         // slow, repeatable click
+  }
   writeCount(lround(HOME_MM * COUNTS_PER_MM));
   homed = true;
   driveOk = true;
@@ -269,7 +297,7 @@ void driveGuard() {
   lastSign = sign;
   arrived = false;
 
-  if (sign < 0 && digitalRead(HOME_PIN) == LOW) {   // the switch must never click during a normal move
+  if (HOME_PIN >= 0 && sign < 0 && digitalRead(HOME_PIN) == LOW) {   // the switch must never click during a normal move
     fault("HOME_SWITCH");
     writeCount(lround(HOME_MM * COUNTS_PER_MM));
     return;
@@ -388,7 +416,7 @@ void setup() {
   pinMode(MOT_IN1_PIN, OUTPUT); pinMode(MOT_IN2_PIN, OUTPUT);
   drive(0);
   pinMode(ENC_A_PIN, INPUT_PULLUP); pinMode(ENC_B_PIN, INPUT_PULLUP);
-  pinMode(HOME_PIN, INPUT_PULLUP);
+  if (HOME_PIN >= 0) pinMode(HOME_PIN, HOME_PIN >= 34 ? INPUT : INPUT_PULLUP);   // IO34-39 have no pull-up
   if (PIN_TRIGGER >= 0) pinMode(PIN_TRIGGER, INPUT_PULLUP);
   if (PIN_ESTOP >= 0) pinMode(PIN_ESTOP, INPUT_PULLUP);
   analogReadResolution(12);
