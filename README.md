@@ -13,6 +13,29 @@ sitting flat on the head, in the right place, with the guard at the right length
 > The guard drive options (D2.2 screw, C3/C4 scissor) are compared in
 > [docs/guard-drive-options.pdf](docs/guard-drive-options.pdf) (Carlos).
 
+## Pitch deck (ME416 Shark Tank)
+
+<a href="https://www.canva.com/d/yxydD2hArgF6Wbo"><img src="docs/pitch/pitch-preview.gif" alt="HairBarbot pitch deck, slides cycling" width="640"></a>
+
+**[Open the deck in Canva →](https://www.canva.com/d/yxydD2hArgF6Wbo)** · 19 slides: problem, market, our research and test data, the prototype,
+business model and the ask.
+
+<details>
+<summary><b>All slides</b> (click to expand)</summary>
+
+<table>
+<tr><td align="center" width="33%"><a href="docs/pitch/slide-01.png"><img src="docs/pitch/slide-01.png" alt="Slide 1: Title"></a><br><sub>1. Title</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-02.png"><img src="docs/pitch/slide-02.png" alt="Slide 2: The problem"></a><br><sub>2. The problem</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-03.png"><img src="docs/pitch/slide-03.png" alt="Slide 3: Market"></a><br><sub>3. Market</sub></td></tr>
+<tr><td align="center" width="33%"><a href="docs/pitch/slide-04.png"><img src="docs/pitch/slide-04.png" alt="Slide 4: Our solution"></a><br><sub>4. Our solution</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-05.png"><img src="docs/pitch/slide-05.png" alt="Slide 5: The prototype"></a><br><sub>5. The prototype</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-06.png"><img src="docs/pitch/slide-06.png" alt="Slide 6: How it works"></a><br><sub>6. How it works</sub></td></tr>
+<tr><td align="center" width="33%"><a href="docs/pitch/slide-07.png"><img src="docs/pitch/slide-07.png" alt="Slide 7: Research: head sizes"></a><br><sub>7. Research: head sizes</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-08.png"><img src="docs/pitch/slide-08.png" alt="Slide 8: Test: iPhone 3D camera"></a><br><sub>8. Test: iPhone 3D camera</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-09.png"><img src="docs/pitch/slide-09.png" alt="Slide 9: Test: scanning + tracking"></a><br><sub>9. Test: scanning + tracking</sub></td></tr>
+<tr><td align="center" width="33%"><a href="docs/pitch/slide-10.png"><img src="docs/pitch/slide-10.png" alt="Slide 10: Test: locating the cutter"></a><br><sub>10. Test: locating the cutter</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-11.png"><img src="docs/pitch/slide-11.png" alt="Slide 11: Design decision: guard drive"></a><br><sub>11. Design decision: guard drive</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-12.png"><img src="docs/pitch/slide-12.png" alt="Slide 12: Target customers (survey)"></a><br><sub>12. Target customers (survey)</sub></td></tr>
+<tr><td align="center" width="33%"><a href="docs/pitch/slide-13.png"><img src="docs/pitch/slide-13.png" alt="Slide 13: Competition"></a><br><sub>13. Competition</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-14.png"><img src="docs/pitch/slide-14.png" alt="Slide 14: Business model"></a><br><sub>14. Business model</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-15.png"><img src="docs/pitch/slide-15.png" alt="Slide 15: Where we are today"></a><br><sub>15. Where we are today</sub></td></tr>
+<tr><td align="center" width="33%"><a href="docs/pitch/slide-16.png"><img src="docs/pitch/slide-16.png" alt="Slide 16: Go-to-market"></a><br><sub>16. Go-to-market</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-17.png"><img src="docs/pitch/slide-17.png" alt="Slide 17: The team"></a><br><sub>17. The team</sub></td><td align="center" width="33%"><a href="docs/pitch/slide-18.png"><img src="docs/pitch/slide-18.png" alt="Slide 18: The ask"></a><br><sub>18. The ask</sub></td></tr>
+<tr><td align="center" width="33%"><a href="docs/pitch/slide-19.png"><img src="docs/pitch/slide-19.png" alt="Slide 19: Thank you"></a><br><sub>19. Thank you</sub></td></tr>
+</table>
+
+Previews are exported from Canva and can lag behind the live deck.
+</details>
+
 > **iPhone apps (in progress):** head scanning and head tracking are being rebuilt for the iPhone in
 > [`ios/`](ios/README.md). **HairBarbot** is the **user-facing app**: a guided three-part head scan saved
 > under the person's name, then choose a person and style to cut (styles, cutting and the Bluetooth link
