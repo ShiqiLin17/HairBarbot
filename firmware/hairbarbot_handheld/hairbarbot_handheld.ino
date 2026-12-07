@@ -74,11 +74,12 @@ const bool USE_THIRD_PAD = false;   // true: all three pads must press (pad B re
 const int IMU_SCK = 18, IMU_MISO = 19, IMU_MOSI = 23, IMU_CS = 5, IMU_INT = 14, IMU_RST = 33;
 // IO14 doubles as a Motor3 pin: set the board's "Motor and IO Switch" to IO for M3.
 
-// Home sensor at the short end. -1 = no switch (how the team builds it now): homing drives the guard
-// slowly to its shortest end until the encoder stops (the hard stop) and calls that HOME_MM.
-// With a switch: 32 = mechanical switch (bench test), 35 = the schematic's Hall switch (A1104, 10k pull-up).
-// Both read LOW when triggered.
-const int HOME_PIN    = -1;
+// Home sensor at the short end. The team homes with a Hall sensor: a magnet on the guard reaches the
+// schematic's A1104 Hall switch on IO35 (10k pull-up on the board), so every homing ends at the same spot.
+// Reads LOW when the magnet is there. IO35 has no internal pull-up: the schematic's 10k does that job.
+// Other options: 32 = mechanical switch to GND (bench test); -1 = no sensor, home by gently pushing
+// into the shortest end (hard stop) until the encoder stops.
+const int HOME_PIN    = 35;
 const int   HOME_STOP_PWM = 110;           // gentle push into the hard stop (spares the N20 gearbox)
 const unsigned long HOME_STOP_MS = 300;    // no encoder counts for this long = at the hard stop
 
@@ -106,7 +107,7 @@ const float LEAD_MM    = 0.7;     // M4 thread
 const float GEAR_RATIO = 100.0;   // MEASURE (copy the value you found with M92 in the bench test)
 const float ENC_PPR    = 7.0;     // MEASURE
 const float COUNTS_PER_MM = ENC_PPR * GEAR_RATIO / LEAD_MM;
-const float HOME_MM    = 12.2;    // MEASURE: guard length at home (the hard stop, or where the switch clicks)
+const float HOME_MM    = 12.2;    // MEASURE: guard length where the Hall sensor triggers (magnet at the sensor)
 const float GUARD_MIN  = 13.0;    // about 1/2": just past the home switch. Keep in step with pc/config.py
 const float GUARD_MAX  = 25.0;    // limit for now (bench test). Keep in step with pc/config.py
 const bool  MOTOR_REVERSED = true;   // tested on the bench
