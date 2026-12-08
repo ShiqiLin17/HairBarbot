@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>HairBarbot · 3D</title>
+  <meta name="description" content="HairBarbot, final D2.2 assembly in 3D. Watch it come together, then inspect it from any angle.">
+  <meta property="og:title" content="HairBarbot · 3D">
+  <meta property="og:description" content="Final D2.2 assembly. Watch it come together, then inspect it from any angle.">
+  <meta property="og:image" content="preview.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="hairbarbot.css">
+</head>
+<body>
+  <canvas id="hb-canvas" aria-label="3D model of the HairBarbot assembly. Drag to orbit, scroll or pinch to zoom, right-drag or two-finger drag to pan, click a part to select it."></canvas>
+
+  <header class="bar">
+    <div class="title">
+      <h1>HairBarbot</h1>
+      <p>Final D2.2 assembly</p>
+    </div>
+    <nav>
+      
+      <a href="https://github.com/ShiqiLin17/HairBarbot">Repo</a>
+    </nav>
+  </header>
+
+  <aside class="panel" id="panel">
+    <button type="button" class="panel-toggle" id="panel-toggle" aria-expanded="true" aria-controls="panel-body">Model</button>
+    <div class="panel-body" id="panel-body">
+      <section>
+        <h2>Display</h2>
+        <label class="row">Explode <input type="range" id="explode" min="0" max="100" value="0"><output id="explode-out">0%</output></label>
+        <label class="row">Guard length <input type="range" id="guard" min="13" max="25" step="0.5" value="13"><output id="guard-out">13 mm</output></label>
+        <div class="row">
+          <span>Section</span>
+          <div class="seg" id="section-axis" role="group" aria-label="Section plane">
+            <button type="button" data-axis="off" class="on">Off</button>
+            <button type="button" data-axis="x">X</button>
+            <button type="button" data-axis="y">Y</button>
+            <button type="button" data-axis="z">Z</button>
+          </div>
+        </div>
+        <label class="row" id="section-row" hidden>Cut at <input type="range" id="section-pos" min="0" max="1000" value="500"><button type="button" id="section-flip" class="mini" title="Flip which side is cut">Flip</button></label>
+        <div class="row toggles">
+          <label><input type="checkbox" id="xray"> X-ray</label>
+          <label><input type="checkbox" id="edges" checked> Edges</label>
+          <label><input type="checkbox" id="spin"> Turntable</label>
+        </div>
+      </section>
+      <section>
+        <h2>Parts <button type="button" class="mini" id="show-all">Show all</button></h2>
+        <ul class="tree" id="tree"></ul>
+      </section>
+    </div>
+  </aside>
+
+  <div class="part-tip" id="tip" hidden></div>
+  <div class="selected" id="selected" hidden>
+    <span id="selected-name"></span>
+    <button type="button" class="mini" id="sel-isolate">Isolate</button>
+    <button type="button" class="mini" id="sel-hide">Hide</button>
+    <button type="button" class="mini" id="sel-focus">Focus</button>
+    <button type="button" class="mini x" id="sel-clear" aria-label="Clear selection">✕</button>
+  </div>
+  <p class="status" id="status" role="status">Loading model…</p>
+
+  <div class="tools" role="toolbar" aria-label="Views">
+    <button type="button" id="replay" class="primary">Assemble</button>
+    <span class="sep"></span>
+    <button type="button" data-view="iso">Iso</button>
+    <button type="button" data-view="front">Front</button>
+    <button type="button" data-view="back">Back</button>
+    <button type="button" data-view="left">Left</button>
+    <button type="button" data-view="right">Right</button>
+    <button type="button" data-view="top">Top</button>
+    <button type="button" data-view="bottom">Bottom</button>
+  </div>
+  <p class="hint" id="hint">Drag to orbit · scroll to zoom · right-drag to pan · click a part</p>
+
+  <script type="module" src="hairbarbot.js"></script>
+</body>
+</html>

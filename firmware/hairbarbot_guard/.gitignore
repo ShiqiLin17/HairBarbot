@@ -1,0 +1,5 @@
+.pio/
+.vscode/
+__pycache__/
+hairbarbot_imu.json
+*.csv
