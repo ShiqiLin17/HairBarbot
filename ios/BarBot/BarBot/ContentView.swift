@@ -27,6 +27,9 @@ struct ContentView: View {
             Tab("Cutter", systemImage: "antenna.radiowaves.left.and.right") {
                 CutterTestView()
             }
+            Tab("Cutter Track", systemImage: "scope") {
+                CutterTrackView()
+            }
         }
         .environment(heads)
         .environment(cutter)

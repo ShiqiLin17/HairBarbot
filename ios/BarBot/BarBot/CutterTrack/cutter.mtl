@@ -1,0 +1,24 @@
+newmtl yellow
+Kd 0.95 0.78 0.1
+Ka 0 0 0
+Ks 0.2 0.2 0.2
+Ns 30
+
+newmtl black
+Kd 0.12 0.12 0.13
+Ka 0 0 0
+Ks 0.2 0.2 0.2
+Ns 30
+
+newmtl grey
+Kd 0.62 0.64 0.67
+Ka 0 0 0
+Ks 0.2 0.2 0.2
+Ns 30
+
+newmtl white
+Kd 0.93 0.93 0.91
+Ka 0 0 0
+Ks 0.2 0.2 0.2
+Ns 30
+

@@ -1,0 +1,228 @@
+//
+//  CutterTrackState.swift
+//  BarBot
+//
+//  What the Cutter Track tab shows, the guard-to-scalp measurement, and the test recorder.
+//
+
+import Foundation
+import Observation
+import simd
+import StandardCyborgFusion
+
+/// Where the cutter pose on screen comes from right now.
+enum CutterSource: String {
+    case tags = "TAGS"          // a tag pose in the last 0.5 s
+    case stale = "STALE"        // no tag for 0.5–3 s: held at the last pose, drawn faded
+    case lost = "LOST"          // no tag for 3 s: hidden
+}
+
+@Observable
+final class CutterTrackState {
+    enum FaceStatus: Equatable {
+        case starting, unsupported, noFace, tracking
+        case failed(String)
+    }
+
+    var faceStatus: FaceStatus = .starting
+    var arFramesPerSecond = 0.0
+    var arCount = 0
+    var arCountStart = Date()
+
+    // Head (same pipeline as the Track tab)
+    var headWorld: simd_float4x4?
+    var fixCorrection: simd_float4x4?
+    var fixUpdated = Date.distantPast
+    var fixRms: Float = 0
+    var fixOn = true
+    var smoothOn = true
+
+    // Cutter
+    var source: CutterSource = .lost
+    var cutterWorld: simd_float4x4?
+    var lastFixTime: TimeInterval = -.infinity
+    var tagsSeen: [Int] = []          // IDs in the last picture (used or not)
+    var tagsUsed: [Int] = []          // IDs that went into the pose
+    var rmsPx = 0.0
+    var ambiguous = false
+    var agreeMm: Double?
+    var agreeDeg: Double?
+    var detectMs = 0.0
+    var solveMs = 0.0
+    var detectionsPerSecond = 0.0
+    var posesPerSecond = 0.0
+    var detectCount = 0
+    var poseCount = 0
+    var detectCountStart = Date()
+    var imageSize: SIMD2<Int> = .zero
+
+    /// Smallest guard-to-scalp distance (meters, + = outside the head), nil without a head or pose.
+    var guardDistance: Float?
+    /// Force sensors (raw) from the cutter, if connected.
+    var forceMax: Int?
+    var contact = false
+
+    var thermal: ProcessInfo.ThermalState = .nominal
+
+    // Test recording
+    var recorder: CutterRecorder?
+    var recordProgress = 0.0
+}
+
+/// Signed distance from points to the fitted head's surface.
+nonisolated final class HeadDistance: @unchecked Sendable {
+    private let surface: SCHeadSurfaceCheck
+    /// Points farther than this from the head get no distance.
+    static let gate: Float = 0.08
+
+    init(shape: Data) throws {
+        let model = try HeadModelLoader.shared.get()
+        surface = SCHeadSurfaceCheck(model: model, shape: shape)
+    }
+
+    /// Signed distances (meters, + = outside), nil where the point is farther than `gate`.
+    func distances(_ points: [SIMD3<Float>]) -> [Float?] {
+        guard !points.isEmpty else { return [] }
+        var packed = [Float]()
+        packed.reserveCapacity(points.count * 3)
+        for p in points { packed += [p.x, p.y, p.z] }
+        let distanceData = NSMutableData(), regionData = NSMutableData()
+        surface.measure(points: packed.withUnsafeBufferPointer { Data(buffer: $0) }, gate: Self.gate,
+                        distances: distanceData, regions: regionData)
+        let distances = (distanceData as Data).floats
+        let regions = [UInt8](regionData as Data)
+        guard distances.count == points.count, regions.count == points.count else {
+            return Array(repeating: nil, count: points.count)
+        }
+        return (0..<points.count).map { i in
+            regions[i] == 0 || !distances[i].isFinite ? nil : distances[i]   // 0 = SCHeadRegionNone
+        }
+    }
+}
+
+/// Records 10 seconds of cutter tracking, appends it to TrackLogs/cutter-log.csv, and sums it up.
+final class CutterRecorder {
+    struct Row {
+        var time: TimeInterval
+        var tags: Int
+        var used: Int
+        var ok: Bool
+        var rmsPx: Double
+        var agreeMm: Double?
+        var agreeDeg: Double?
+        var detectMs: Double
+        var cutter: simd_float4x4?      // world
+        var cutterInHead: simd_float4x4?
+        var guardMm: Float?             // millimeters
+        var force: Int?
+        var contact: Bool
+    }
+
+    let label: String
+    let duration: TimeInterval = 10
+    private(set) var rows: [Row] = []
+    private var start: TimeInterval?
+
+    init(label: String) { self.label = label }
+
+    /// Adds a row; returns the fraction done (1 = finished).
+    func add(_ row: Row) -> Double {
+        if start == nil { start = row.time }
+        rows.append(row)
+        return min(1, (row.time - (start ?? row.time)) / duration)
+    }
+
+    static var logURL: URL {
+        URL.documentsDirectory.appending(path: "TrackLogs", directoryHint: .isDirectory)
+            .appending(path: "cutter-log.csv")
+    }
+
+    /// Writes the rows and returns a plain-text summary.
+    func finish() -> String {
+        let url = Self.logURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var text = ""
+        if !FileManager.default.fileExists(atPath: url.path) {
+            text += "run,label,t,tags,used,ok,rms_px,agree_mm,agree_deg,detect_ms,"
+                + "x_mm,y_mm,z_mm,qx,qy,qz,qw,hx_mm,hy_mm,hz_mm,guard_mm,force,contact\n"
+        }
+        let run = ISO8601DateFormatter().string(from: Date())
+        let t0 = rows.first?.time ?? 0
+        func f(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "" }
+        for r in rows {
+            let p = r.cutter.map { SIMD3($0.columns.3.x, $0.columns.3.y, $0.columns.3.z) * 1000 }
+            let q = r.cutter.map { simd_quatf(Self.rotation($0)).vector }
+            let h = r.cutterInHead.map { SIMD3($0.columns.3.x, $0.columns.3.y, $0.columns.3.z) * 1000 }
+            let cols: [String] = [
+                run, label, f(r.time - t0), "\(r.tags)", "\(r.used)", r.ok ? "1" : "0", f(r.rmsPx),
+                f(r.agreeMm), f(r.agreeDeg), f(r.detectMs),
+                f(p.map { Double($0.x) }), f(p.map { Double($0.y) }), f(p.map { Double($0.z) }),
+                f(q.map { Double($0.x) }), f(q.map { Double($0.y) }), f(q.map { Double($0.z) }), f(q.map { Double($0.w) }),
+                f(h.map { Double($0.x) }), f(h.map { Double($0.y) }), f(h.map { Double($0.z) }),
+                f(r.guardMm.map(Double.init)), r.force.map(String.init) ?? "", r.contact ? "1" : "0",
+            ]
+            text += cols.joined(separator: ",") + "\n"
+        }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(Data(text.utf8))
+            try? handle.close()
+        } else {
+            try? Data(text.utf8).write(to: url)
+        }
+        return summary()
+    }
+
+    private static func rotation(_ m: simd_float4x4) -> simd_float3x3 {
+        simd_float3x3(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z),
+                      SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z),
+                      SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
+    }
+
+    func summary() -> String {
+        guard let first = rows.first, let last = rows.last else { return "No pictures were processed." }
+        var lines = [String]()
+        let seconds = max(0.001, last.time - first.time)
+        let good = rows.filter(\.ok)
+        lines.append(String(format: "%d pictures in %.1f s (%.0f/s); pose in %.0f%% of them.",
+                            rows.count, seconds, Double(rows.count) / seconds,
+                            100 * Double(good.count) / Double(rows.count)))
+        let ms = rows.map(\.detectMs).sorted()
+        lines.append(String(format: "Detection: median %.1f ms, slowest %.1f ms.", ms[ms.count / 2], ms.last ?? 0))
+        // Steadiness: spread of the cutter pose (relative to the head if there was one, else to the phone)
+        let inHead = good.compactMap(\.cutterInHead)
+        let useHead = !good.isEmpty && inHead.count >= good.count / 2
+        let poses = useHead ? inHead : good.compactMap(\.cutter)
+        let frameName = useHead ? "head" : "phone"
+        if poses.count >= 5 {
+            let positions = poses.map { SIMD3($0.columns.3.x, $0.columns.3.y, $0.columns.3.z) }
+            let mean = positions.reduce(.zero, +) / Float(positions.count)
+            let sd = sqrt(positions.map { simd_length_squared($0 - mean) }.reduce(0, +) / Float(positions.count))
+            let q0 = simd_quatf(Self.rotation(poses[0]))
+            let angles = poses.map { (q0.inverse * simd_quatf(Self.rotation($0))).angle * 180 / .pi }
+            let meanAngle = angles.reduce(0, +) / Float(angles.count)
+            let sdAngle = sqrt(angles.map { ($0 - meanAngle) * ($0 - meanAngle) }.reduce(0, +) / Float(angles.count))
+            lines.append(String(format: "Spread (vs %@): position %.2f mm rms, angle %.2f° rms.", frameName, sd * 1000, sdAngle))
+        }
+        let agree = good.compactMap(\.agreeMm)
+        if !agree.isEmpty {
+            let deg = good.compactMap(\.agreeDeg)
+            lines.append(String(format: "Two+ tags in %d pictures: tags agree to %.1f mm / %.1f° (median).",
+                                agree.count, agree.sorted()[agree.count / 2], deg.sorted()[deg.count / 2]))
+        }
+        let touching = good.filter(\.contact).compactMap(\.guardMm)
+        if !touching.isEmpty {
+            let s = touching.sorted()
+            lines.append(String(format: "Force sensors touching in %d pictures: guard-to-scalp median %.1f mm (%.1f … %.1f).",
+                                s.count, s[s.count / 2], s.first!, s.last!))
+        } else {
+            let all = good.compactMap(\.guardMm).sorted()
+            if !all.isEmpty {
+                lines.append(String(format: "Guard-to-scalp median %.1f mm (no force-sensor contact recorded).",
+                                    all[all.count / 2]))
+            }
+        }
+        lines.append("Saved to TrackLogs/cutter-log.csv.")
+        return lines.joined(separator: "\n")
+    }
+}

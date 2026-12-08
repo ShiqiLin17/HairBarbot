@@ -1,0 +1,4 @@
+module AprilTagC {
+    header "cutter_pose.h"
+    export *
+}

@@ -28,10 +28,11 @@ once, then cut). HairBarbot reuses the parts that worked (the StandardCyborg for
 | **Track** | Live head tracking with Apple's face tracking (ARKit). **Line Up** the saved head with your face once; then the whole head is drawn on the camera picture. Buttons: **Mask** (Apple's face mask), **Head** (drawn head + opacity), **Depth** (live depth check: measured points colored blue / green / red by distance from the head, per-region errors), **Fix** (depth-corrected pose), **Smooth** (One Euro filter). **Record** runs 10-second tests and logs the results. |
 | **Depth Check** | The first test: the distance from the front 3D camera to the center of the picture, checked against a tape measure. |
 | **Cutter** | Bluetooth link to the Rev 3 cutter board (`Shared/CutterLink.swift`). Scan and connect to `HairBarbot-XXXX`; live readings (roller length, encoder, motor power, force sensors, angles once the IMU is wired); **homing** (start, jog In/Out, "This is the shortest"); roller length; a short **motor test**; counts-per-mm setup; a STOP button; link check (status lines per second, longest gap, STOP → FAULT time) and a raw console. Same commands as over USB. |
+| **Cutter Track** | Live cutter tracking from the cutter's AprilTags (tag36h11, IDs 0 left, 1 right, 2 back) seen by the front camera, together with the lined-up head from Track. Draws only the head, the cutter (simplified from the CAD) and a small phone, **no camera picture**: drag to orbit, pinch to zoom, **Phone / Side / Top** views. Readout: tags seen, detection ms and rate, corner error, "tags agree" (two tags in view), **guard-to-scalp distance**, force sensors if the cutter is connected. **Record 10 s** tests (steadiness, touch, two tags, dropout) go to `TrackLogs/cutter-log.csv`. Settings: tag size, each tag's turn in its pocket, detection size, force threshold. No IMU yet: without a tag the cutter is held, faded after 0.5 s and hidden after 3 s. Plan: `Claude outputs/cutter-tracking-plan.md`. |
 
 Files the app writes (all visible in the Files app under **On My iPhone → BarBot**):
 `Scans/*.ply`, `Heads/*.json` (saved heads: FLAME shape numbers + line-up),
-`Heads/*.obj` (exported meshes), `TrackLogs/track-log.csv` (test runs).
+`Heads/*.obj` (exported meshes), `TrackLogs/track-log.csv` (test runs), `TrackLogs/cutter-log.csv` (Cutter Track test runs).
 
 ## How head tracking works (current best version)
 
@@ -90,6 +91,8 @@ and the merged scan as `Scans/<name>-merged.ply`. Scans in progress are kept in
 |---|---|
 | `ios/BarBot/HairBarbot/` | The user app (SwiftUI). `HomeView`, `ScanFlow` (the scan steps) + `ScanFlowView`, `GuidedScanView`, `HaircutFlowView`, `CutterConnection` (placeholder), `BrandStyles` |
 | `ios/BarBot/BarBot/` | The test app (SwiftUI). `ScanView`, `HeadFitView`, `MergeView`, `TrackView`, `DepthCheck`, `OneEuroFilter`, `TrackRecorder`, … |
+| `ios/BarBot/BarBot/CutterTrack/` | The Cutter Track tab: `CutterGeometry` (tag and guard positions from the CAD), `CutterTagTracker` (tags → cutter pose, in the background), `CutterTrackSession` (face tracking + head + cutter each frame), `CutterScene` (3D view), `CutterTrackView`, `cutter.obj` (made by `tools/cutter_model/`) |
+| `ios/Vendor/AprilTag/` | AprilTag 3 C library (tag36h11) + `cutter_pose.c` (multi-tag cutter pose), as a local Swift package; synthetic-picture tests in `Tests/` |
 | `ios/BarBot/Shared/` | Used by both apps: `CutterLink` (Bluetooth link to the cutter), `ScanStore`, `HeadStore` (saved heads), `ScanSounds`, `Merger`, `HeadFitting` (model loading, fitting, head mesh view), `LineUp` |
 | `ios/BarBot/Shared/HeadModel/` | `FLAMEHead.bin` (committed) and `FLAMEMasks.bin` (generate locally, see `tools/flame/README.md`) |
 | `ios/Vendor/StandardCyborgCocoa/` | Our fork of StandardCyborg (git submodule, [brysonmedd/StandardCyborgCocoa](https://github.com/brysonmedd/StandardCyborgCocoa)): scanning, gravity in scans, scan merging (`SCPointCloudMerging`), head model fitting, face line-up, surface check and depth snap (`SCHeadModelFitting`). **The reusable core for the user-facing app.** |
