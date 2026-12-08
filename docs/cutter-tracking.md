@@ -114,7 +114,9 @@ guide, Dec 1). Things to settle:
 
 - **Tag positions and size** on Carlos's tag plates → `TAGS`, `TAG_SIZE_MM`. Print with
   `python3 pc/vision/cutter_tags.py --print tags.png`, check the 50 mm bar.
-- **FSR thresholds** with the real pads and guard face (bench test `f`).
+- **FSR thresholds** with the real pads and guard face (bench test `f`). Bare-finger bench results (Dec 8):
+  33 kΩ resistor; idle reads 142 mV, the lightest press 1.02 V; ON ≥ 500 mV for 30 ms, OFF < 300 mV for 10 ms.
+  See [firmware/fsr_test/RESULTS.md](../firmware/fsr_test/RESULTS.md). Still to do: through the guard and hair.
 - **Webcam head pose is the weakest link:** our 5-point webcam pose is rougher than the iPhone's depth-corrected
   pose (Bryson measured Apple's face pose alone 8–21 mm off). Camera intrinsics are guessed from a field of
   view; a proper camera calibration would help. Long term the iPhone should be the camera.

@@ -82,12 +82,14 @@ directions and points into spots.
 firmware/hairbarbot_handheld/  full firmware for a haircut (Maker-ESP32): guard drive, BNO085, force pads, clipper permit,
                                serial link to the laptop controller
 firmware/guard_test_maker_esp32/  the team's bench test that got the guard mechanism working (serial commands)
+firmware/fsr_test/             streams the 3 force-pad voltages; RESULTS.md = chosen resistor (33k) + touch thresholds
 pc/app.py                      controller + API (python app.py --sim  /  --port /dev/cu.usbmodem...)
 pc/controller.py               50 Hz loop: seated? -> where -> length -> clipper allowed? -> coverage map
 pc/cutter_tracking.py          combines the IMU with AprilTag sightings (and corrects the IMU's drift)
 pc/orientation.py              quaternion math, calibration (Kabsch), no-cut zones (face, ears), head-shape lookups
 pc/styles.py                   hairstyles: length per region + fade (e.g. "Fade 2 cm -> 4 cm")
 pc/serial_link.py              serial protocol to the ESP32 + a full simulator (fake board + fake user placing the cutter)
+pc/fsr_test_gui.py             live plot + log of the force-pad voltages, used to pick the resistor (--demo for fake data)
 pc/vision/cutter_tags.py       find the cutter's AprilTags (36h11) in a picture; print the tags
 pc/vision/head_scalp.py        webcam: find the face, estimate head pose, draw where the scalp is
 pc/vision/head_profile.py      head sizes (ANSUR II averages, your measurement, or a 3D scan) + startup menu
@@ -104,6 +106,7 @@ docs/guard-drive-options.pdf   Carlos's comparison of the guard drives (D2.2 scr
 docs/ios-test-log.md           results of hands-on iPhone app tests
 docs/budget.xlsx               parts list + budget (pick-and-place design)
 docs/build-book.html           build book: drawings, parts, wiring, safety, 5-week plan (open in a browser)
+design/schematic/              KiCad schematics of the cutter electronics (V2, V3, V4 = current)
 design/                        user-app brand: style guide, color tokens (Swift + CSS), app icon; see design/README.md
 AGENTS.md                      pointers for AI agents (UI work -> design/)
 ```
@@ -189,7 +192,7 @@ as phone AR scans are (`--up z` otherwise).
 ## 2. Electronics (Maker-ESP32 in the sensor box on the cutter)
 
 **Final wiring:** the team's "BarBot Cutter Electronics" schematic (BarBotSchematicV3) plus Carlos's additions
-("V4": Hall sensor and a BNO055 IMU on I2C), as used by the tested guard firmware
+("V4": Hall sensor and a BNO055 IMU on I2C; KiCad files in [`design/schematic/`](design/schematic/)), as used by the tested guard firmware
 [`firmware/hairbarbot_guard/`](firmware/hairbarbot_guard/README.md).
 
 | Maker-ESP32 pin | Connects to |
@@ -197,7 +200,7 @@ as phone AR scans are (`--up z` otherwise).
 | Motor1 output (IO13 / IO27) | N20 guard motor M1 / M2 (onboard driver) |
 | IO26 / IO25 | N20 encoder C1 / C2 (encoder powered from 3.3 V) |
 | IO35 | Hall sensor OUT. VCC to **3.3 V** (not 5 V), GND. Magnet on the moving guard, sensor on a fixed part, 1–3 mm apart at the shortest length. An A1104 switch also needs 10 kΩ from OUT to 3.3 V |
-| IO36 / IO39 | force pads: top / bottom (FSR to 3.3 V, resistor to GND) |
+| IO36 / IO39 | force pads: top / bottom (FSR to 3.3 V, **33 kΩ** to GND, 100 nF to GND). IO36 / IO39 are labelled VP / VN on some boards. Thresholds: [`firmware/fsr_test/RESULTS.md`](firmware/fsr_test/RESULTS.md) |
 | IO21 / IO22 | BNO055 SDA / SCL (I2C address 0x28: ADR, PS0, PS1 to GND; Vin 3.3 V) |
 | IO33 / IO14 | BNO055 RST / INT (INT wired but not used) |
 | IO16 (onboard LED) | on when the guard is at its length and ready |
