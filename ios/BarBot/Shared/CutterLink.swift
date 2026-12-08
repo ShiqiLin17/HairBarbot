@@ -6,7 +6,7 @@
 //  The board uses the "Nordic UART Service" layout: we write command lines to RX
 //  and get the board's lines back as notifications on TX. The commands are the same
 //  text lines as over USB (see firmware/hairbarbot_handheld/hairbarbot_handheld.ino):
-//  "HOME", "L 25.4", "MOVE 5", "G 12", "D 40 200", "K 1178", "I", "C", "S", "R", "STATUS". The board
+//  "HOME", "L 25.4", "MOVE 5", "G 12", "D 40 200", "K 1178", "I", "IC", "S", "R", "STATUS". The board
 //  sends "ST ..." 50 times a second, "EX ..." (encoder, motor power, force sensors) and "GS ..." (guard
 //  step, Hall sensor, settings) 10 times a second, "EVT ..." as a length change goes along, and
 //  "IM ..." (raw IMU samples, ~100 a second) for the Cutter Track fusion.
@@ -19,21 +19,21 @@ import Observation
 /// One "ST ..." line from the board.
 struct CutterStatus {
     var qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0   // device orientation (BNO055, IMUPLUS: relative heading)
-    var rolledMm = 0.0                           // always 0 on the Rev 3 board
+    var fsrA = 0, fsrB = 0                       // force pads FSR1 / FSR2, raw 0..4095 (higher = pressed harder)
     var guardMm = 0.0                            // guard length now (12.7 = 1/2", at the hard stop)
     var targetMm = 0.0                           // where it's going
     var state = 0                                // 0 not homed, 1 busy, 2 ready, 4 fault
     var flags = 0
 
-    /// Parses "ST qw qx qy qz rolled guard target state flags". Nil for any other line.
+    /// Parses "ST qw qx qy qz fsrA fsrB guard target state flags". Nil for any other line.
     init?(line: String) {
         let p = line.split(separator: " ")
-        guard p.count == 10, p[0] == "ST",
+        guard p.count == 11, p[0] == "ST",
               let qw = Double(p[1]), let qx = Double(p[2]), let qy = Double(p[3]), let qz = Double(p[4]),
-              let rolled = Double(p[5]), let guardMm = Double(p[6]), let target = Double(p[7]),
-              let state = Int(p[8]), let flags = Int(p[9]) else { return nil }
+              let fsrA = Int(p[5]), let fsrB = Int(p[6]), let guardMm = Double(p[7]), let target = Double(p[8]),
+              let state = Int(p[9]), let flags = Int(p[10]) else { return nil }
         (self.qw, self.qx, self.qy, self.qz) = (qw, qx, qy, qz)
-        (self.rolledMm, self.guardMm, self.targetMm, self.state, self.flags) = (rolled, guardMm, target, state, flags)
+        (self.fsrA, self.fsrB, self.guardMm, self.targetMm, self.state, self.flags) = (fsrA, fsrB, guardMm, target, state, flags)
     }
 
     var stateName: String {

@@ -64,10 +64,10 @@ Last updated 2026-12-08. For whoever picks up the Rev 3 cutter board + Bluetooth
    error), `PWM_MIN`, `STOP_PCT` (push into the hard stop), `DEADBAND_MM`, `STEP_TIMEOUT_MS`.
 7. **When the Hall sensor is wired:** `HALLMODE 1`, `HALLCAL`, then `ZERO`, measure the guard with
    calipers and set `TRIGLEN`. Repeat steps 4–5.
-8. **IMU bring-up:** flash, then over USB expect `OK IMU started` within ~1 s. Send `V 1` and check
-   `IM` lines arrive (~100/s) and the quaternion changes as you turn the cutter; `V 0` to stop. Hold
+8. **IMU bring-up:** flash, then over USB expect `OK IMU started` within ~1 s. Send `IMU 1` and check
+   `IM` lines arrive (~100/s) and the quaternion changes as you turn the cutter; `IMU 0` to stop. Hold
    it still, then rest it in ~6 orientations until the Cutter tab shows gyro 3/3 and accel 3/3, then
-   **Save IMU calibration (C)**. In Cutter Track: Settings → **Calibrate IMU** (the mount).
+   **Save IMU calibration (IC)**. In Cutter Track: Settings → **Calibrate IMU** (the mount).
 9. Run the link tests in the plan and log results in `docs/ios-test-log.md`.
 10. Then: the HairBarbot user app (Step 3 of the plan), and later moving the "brain" to the phone.
 

@@ -159,7 +159,7 @@ struct CutterTestView: View {
     private var setupSection: some View {
         Section {
             Button("Restart orientation sensor (I)") { link.send("I") }
-            Button("Save IMU calibration (C)") { link.send("C") }
+            Button("Save IMU calibration (IC)") { link.send("IC") }
             Button("Reset fault (R)") { link.reset() }
         } header: {
             Text("Setup")

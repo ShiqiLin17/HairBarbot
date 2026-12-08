@@ -89,30 +89,36 @@
     Motor and IMU
       D <pwr> <ms>     motor test: drive at pwr % (-100..100, + = out) for up to 500 ms
       I                restart the orientation sensor (reset command over I2C, takes ~1 s)
-      C                save the orientation sensor's calibration (when gyro and accel are calibrated);
-                       it's loaded again at every start. C 0 forgets it.
-      V 1 / V 0        also print the IM lines on USB (off by default: USB at 115200 can't keep up with
+      IC               save the orientation sensor's calibration (when gyro and accel are calibrated);
+                       it's loaded again at every start. IC 0 forgets it.
+      IMU 1 / IMU 0    also print the IM lines on USB (off by default: USB at 115200 can't keep up with
                        them plus ST; lines that don't fit are skipped, never waited for)
+    PC app (pc/app.py) commands, kept so it works with this board
+      C 1 | C 0        clipper permit lease (the PC re-sends it every loop). No clipper relay on Rev 3, so it
+                       only sets flag 128 for 150 ms. No reply (it comes too often).
+      V 1 | V 0        vacuum: no vacuum relay on Rev 3 -> ERR
     Info
       STATUS | ?       everything in one block       HALL  Hall reading now
       HALLLOG 1|0      Hall test lines (off at start): HE on every switch edge, HR at 50 Hz
       P                heartbeat (does nothing)      STREAM 1/0  accepted (always streaming)
   Board -> PC/phone
-    ST qw qx qy qz rolled guard target state flags        (50 Hz)
+    ST qw qx qy qz fsrA fsrB guard target state flags     (50 Hz; same layout as the PC app expects)
        qw..qz = orientation quaternion (BNO055, IMUPLUS: heading is relative and drifts slowly)
-       rolled = always 0 (no rolled-distance encoder on Rev 3)
+       fsrA fsrB = force pads FSR1 / FSR2, raw ADC 0..4095 (higher = pressed harder)
        guard  = guard length now, mm          target = where it's going, mm
        state  : 0 NOT_HOMED, 1 BUSY (homing, zeroing, moving, manual homing), 2 READY, 4 FAULT
-       flags  : 1 homed, 32 IMU OK, 256 phone connected, 512 motor powered, 1024 zeroed at the Hall
-                trigger since the last length change
-                (2 clipper, 4 vacuum, 8 E-stop OK, 16 roller encoder, 64 trigger, 128 permit: always 0)
+       flags  : 1 homed, 8 E-stop OK, 16 guard drive OK (no FAULT), 32 IMU OK, 64 trigger held,
+                128 clipper permit (C 1) active, 256 phone connected, 512 motor powered,
+                1024 zeroed at the Hall trigger since the last length change
+                Rev 3 has no E-stop or trigger, so 8 and 64 are always set ("not blocking", as the PC
+                app expects); 2 clipper and 4 vacuum are always 0.
     GS step hall_mV zeroed trigLen cpm hallMode backlash  (10 Hz)
        step = IDLE HOMING ZERO_IN ZERO_OUT MOVING SCAN_HOME SCAN_OUT TEST BACKOFF HH_CLEAR HH_IN
               MANUAL (manual homing) FAULT
     EX counts pwm fsr1 fsr2 fsr3                         (10 Hz)
        counts = motor encoder count, pwm = motor power % now, fsr = raw 0..4095
     IM t_us qw qx qy qz ax ay az lx ly lz gx gy gz cal   (~100 Hz, one per new sensor sample;
-                                                           Bluetooth, and USB only after V 1)
+                                                           Bluetooth, and USB only after IMU 1)
        t_us     = board time of the reading, microseconds since power-up (64-bit, never wraps)
        qw..qz   = orientation quaternion, raw: 16384 = 1.0
        ax..az   = acceleration incl. gravity, cm/s^2 (sensor axes)
@@ -220,7 +226,8 @@ uint8_t state = ST_NOT_HOMED;
 bool homed = false;                    // HOME / H 1 / a Hall zero confirmed where the guard is
 bool zeroed = false;                   // zeroed at the Hall trigger since the last length change
 bool manualHoming = false;             // H M ... H 1
-bool imuToUsb = false;                 // V 1: IM lines on USB too
+bool imuToUsb = false;                 // IMU 1: IM lines on USB too
+unsigned long permitUntil = 0;         // C 1 (PC app's clipper permit lease): flag 128 until this time
 float countsPerMm = DEFAULT_COUNTS_PER_MM;
 float offsetMm = 0;                    // motor position = counts / countsPerMm + offsetMm
 float guardPos = GUARD_MIN;            // guard length (motor position minus the slack, see updateGuard)
@@ -1031,7 +1038,7 @@ bool bnoStart() {
     return false;
   }
   imuMsg(restored ? "OK IMU started (IMUPLUS, saved calibration loaded)"
-                  : "OK IMU started (IMUPLUS, no saved calibration: move it around, then send C)");
+                  : "OK IMU started (IMUPLUS, no saved calibration: move it around, then send IC)");
   return true;
 }
 
@@ -1539,21 +1546,27 @@ void handleLine(char* line) {
     reply("OK restarting IMU");
     return;
   }
-  if (isWord(cmd, "C", nullptr)) {
+  if (isWord(cmd, "IC", nullptr)) {
     imuRequest = (arg && arg[0] == '0') ? IMU_REQ_FORGET_CAL : IMU_REQ_SAVE_CAL;
     return;
   }
-  if (isWord(cmd, "V", nullptr)) {
+  if (isWord(cmd, "IMU", nullptr)) {
     imuToUsb = arg && arg[0] == '1';
     reply(imuToUsb ? "OK IM lines on USB" : "OK IM lines off USB");
     return;
   }
+  if (isWord(cmd, "C", nullptr)) {                // PC app's clipper permit lease: no relay, just the flag
+    permitUntil = (arg && arg[0] == '1') ? millis() + 150 : 0;
+    if (permitUntil == 0 && arg && arg[0] == '1') permitUntil = 1;
+    return;
+  }
+  if (isWord(cmd, "V", nullptr)) { reply("ERR no vacuum relay on this board"); return; }
   if (isWord(cmd, "STREAM", nullptr)) { reply("OK (always streaming)"); return; }
   if (isWord(cmd, "HELP", nullptr)) {
     reply("Length: L <mm> | <mm> | LI 1 1/4 | G <mm> | HOME | HOME STOP | ZERO | MOVE <mm> | STOP | R");
     reply("Manual homing: H M, J <mm>, H 1 (H 0 cancels)    Hall home: HH | HHZERO <mm>/AUTO/0");
     reply("Setup: K/CPM <counts/mm> | BACKLASH <mm> | HALLMODE 0/1 | HALLCAL | TRIGLEN <mm>/AUTO");
-    reply("Motor/IMU: D <pwr> <ms> | I | C | C 0 | V 1/0    Info: STATUS (?) | HALL | HALLLOG 1/0");
+    reply("Motor/IMU: D <pwr> <ms> | I | IC | IC 0 | IMU 1/0    Info: STATUS (?) | HALL | HALLLOG 1/0");
     return;
   }
   reply("ERR unknown");
@@ -1585,11 +1598,13 @@ void pollBluetooth() {
 
 void sendStatus() {
   updateState();
-  uint16_t flags = (homed ? 1 : 0) | (imuOk() ? 32 : 0) | (bleConnected ? 256 : 0) | (pwmNow != 0 ? 512 : 0)
-                 | (zeroed ? 1024 : 0);
+  bool permit = permitUntil != 0 && (long)(permitUntil - millis()) > 0;
+  uint16_t flags = (homed ? 1 : 0) | 8 | (state != ST_FAULT ? 16 : 0) | (imuOk() ? 32 : 0) | 64
+                 | (permit ? 128 : 0) | (bleConnected ? 256 : 0)
+                 | (pwmNow != 0 ? 512 : 0) | (zeroed ? 1024 : 0);
   char buf[140];
-  snprintf(buf, sizeof(buf), "ST %.4f %.4f %.4f %.4f 0.0 %.2f %.2f %u %u",
-           qw, qx, qy, qz, lengthMm(), targetMm, state, flags);
+  snprintf(buf, sizeof(buf), "ST %.4f %.4f %.4f %.4f %d %d %.2f %.2f %u %u",
+           qw, qx, qy, qz, analogRead(PIN_FSR[0]), analogRead(PIN_FSR[1]), lengthMm(), targetMm, state, flags);
   reply(buf);
 }
 
