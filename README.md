@@ -136,22 +136,25 @@ as phone AR scans are (`--up z` otherwise).
 
 The firmware in `firmware/hairbarbot_handheld` is for this board (schematic "BarBot Cutter Electronics", Rev 3;
 Rev 4 of the schematic changed the IMU to a BNO055 on I²C).
-It has **no E-stop, trigger, clipper relay, vacuum relay or rolled-distance encoder**. The firmware only sets
-the roller length and reads the sensors.
+It has **no E-stop, trigger, clipper relay, vacuum relay or rolled-distance encoder**. The firmware sets the
+**guard length** (1/2" to 1-3/4", 12.7–44.45 mm, on an M4 lead screw) and reads the sensors.
 
 | ESP32 pin | Connects to |
 |-----------|-------------|
-| 13 / 27 | roller motor (DC with encoder), motor channel **M0** (DIP switch on "Motor") |
+| 13 / 27 | guard motor (N20 DC with encoder), motor channel **M0** (DIP switch on "Motor") |
 | 26 / 25 | motor encoder A / B |
 | 21 / 22 | BNO055 orientation sensor, I²C: SDA / SCL (address 0x28: ADR, PS0 and PS1 to GND) |
-| 33 / 14 | BNO055 RST / INT (INT unused: it only signals motion events) |
+| 33 / 14 | BNO055 RST / INT: **leave RST unwired** (motor noise on it reset the IMU; the Adafruit board pulls it high). INT unused |
 | 36 / 39 / 34 | force sensors FSR1 / FSR2 / FSR3 (analog, raw 0–4095) |
-| 35 | A1104 Hall sensor (not connected yet; may be used for homing later) |
+| 35 | A1104 Hall sensor for zeroing the guard (not wired yet: `HALLMODE` stays 0 until it is) |
 | 4 / 2 | motor channel M1: unused, held off |
 
-**Homing is manual** (no home switch yet): **H** drives the rollers out about 3 mm, jog with **J** until
-they're at their shortest, then **H 1** makes that spot 3 mm. Measure the encoder counts per mm once and set
-it with **K** (saved on the board). The full command list is at the top of the firmware file.
+**Guard control** (from the team's guard firmware): **HOME** pushes the guard gently into the 1/2" hard stop.
+**L <mm>** sets a length, and every length change **ends with an outward move** so the slack between nut
+and guard doesn't end up in the length: with the Hall sensor (`HALLMODE 1`, `HALLCAL` once) it zeroes at the
+Hall trigger first; without it, a shorter length goes in past the target, then out. Counts per mm = 1178
+(measured with calipers). The slack can be compensated with **BACKLASH** (measure it with the displacement
+test in BarBot's **Guard** tab). The full command list is at the top of the firmware file.
 
 ### Older board (stepper + relays)
 

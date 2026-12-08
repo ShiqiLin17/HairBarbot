@@ -6,9 +6,10 @@
 //  The board uses the "Nordic UART Service" layout: we write command lines to RX
 //  and get the board's lines back as notifications on TX. The commands are the same
 //  text lines as over USB (see firmware/hairbarbot_handheld/hairbarbot_handheld.ino):
-//  "H", "J 0.5", "H 1", "G 12", "D 40 200", "K 120", "I", "C", "S", "R", "?". The board sends
-//  "ST ..." 50 times a second, "EX ..." (encoder, motor power, force sensors) 10 times a second,
-//  and "IM ..." (raw IMU samples, ~100 a second) for the Cutter Track fusion.
+//  "HOME", "L 25.4", "MOVE 5", "G 12", "D 40 200", "K 1178", "I", "C", "S", "R", "STATUS". The board
+//  sends "ST ..." 50 times a second, "EX ..." (encoder, motor power, force sensors) and "GS ..." (guard
+//  step, Hall sensor, settings) 10 times a second, "EVT ..." as a length change goes along, and
+//  "IM ..." (raw IMU samples, ~100 a second) for the Cutter Track fusion.
 //
 
 import CoreBluetooth
@@ -19,9 +20,9 @@ import Observation
 struct CutterStatus {
     var qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0   // device orientation (BNO055, IMUPLUS: relative heading)
     var rolledMm = 0.0                           // always 0 on the Rev 3 board
-    var guardMm = 0.0                            // where the rollers are now
-    var targetMm = 0.0                           // where they're going
-    var state = 0                                // 0 not homed, 1 homing, 2 ready, 4 fault
+    var guardMm = 0.0                            // guard length now (12.7 = 1/2", at the hard stop)
+    var targetMm = 0.0                           // where it's going
+    var state = 0                                // 0 not homed, 1 busy, 2 ready, 4 fault
     var flags = 0
 
     /// Parses "ST qw qx qy qz rolled guard target state flags". Nil for any other line.
@@ -38,7 +39,7 @@ struct CutterStatus {
     var stateName: String {
         switch state {
         case 0: "Not homed"
-        case 1: "Homing"
+        case 1: "Busy"
         case 2: "Ready"
         case 4: "Fault"
         default: "State \(state)"
@@ -52,6 +53,9 @@ struct CutterStatus {
     var imuOK: Bool { flags & 32 != 0 }
     var phoneConnected: Bool { flags & 256 != 0 }
     var motorPowered: Bool { flags & 512 != 0 }
+    /// Zeroed at the Hall trigger since the last length change.
+    var zeroed: Bool { flags & 1024 != 0 }
+    var isBusy: Bool { state == 1 }
 
     /// Device angles in degrees (yaw around Z, pitch, roll), from the quaternion.
     var anglesDegrees: (yaw: Double, pitch: Double, roll: Double) {
@@ -74,6 +78,28 @@ struct CutterExtra {
         guard p.count == 6, p[0] == "EX", let counts = Int(p[1]), let pwm = Double(p[2]),
               let f1 = Int(p[3]), let f2 = Int(p[4]), let f3 = Int(p[5]) else { return nil }
         (encoderCounts, motorPower, force) = (counts, pwm, [f1, f2, f3])
+    }
+}
+
+/// One "GS step hall_mV zeroed trigLen cpm hallMode backlash" line: the guard controller's
+/// step and settings (10 times a second).
+struct CutterGuardStatus {
+    var step = "IDLE"             // IDLE HOMING ZERO_IN ZERO_OUT MOVING SCAN_HOME SCAN_OUT TEST BACKOFF MANUAL FAULT
+    var hallMillivolts = 0.0
+    var zeroed = false
+    var triggerLengthMm = 0.0     // guard length at the Hall trigger
+    var countsPerMm = 0.0
+    var hallMode = false          // zeroing with the Hall sensor
+    var backlashMm = 0.0
+
+    init?(line: String) {
+        let p = line.split(separator: " ")
+        guard p.count == 8, p[0] == "GS", let mv = Double(p[2]), let z = Int(p[3]),
+              let trig = Double(p[4]), let cpm = Double(p[5]), let hall = Int(p[6]),
+              let backlash = Double(p[7]) else { return nil }
+        step = String(p[1])
+        (hallMillivolts, zeroed, triggerLengthMm) = (mv, z == 1, trig)
+        (countsPerMm, hallMode, backlashMm) = (cpm, hall == 1, backlash)
     }
 }
 
@@ -132,6 +158,10 @@ final class CutterLink: NSObject {
     private(set) var connectedName: String?
     private(set) var status: CutterStatus?
     private(set) var extra: CutterExtra?
+    private(set) var guardStatus: CutterGuardStatus?
+    /// The newest guard line ("EVT ...", "MOVED ...", "DONE", "HOMED", "OK ...", "ERR ...", "FAULT ...")
+    /// with a counter, so screens can wait for a reply. Cleared when the link drops.
+    private(set) var lastReply: (count: Int, line: String)?
     /// The latest "FAULT <reason>" (cleared by reset()).
     private(set) var lastFault: String?
     /// Every line except "ST", plus what we sent (">"). Newest last, at most 50.
@@ -258,7 +288,12 @@ final class CutterLink: NSObject {
             extra = e
             return
         }
+        if let g = CutterGuardStatus(line: line) {
+            guardStatus = g
+            return
+        }
         addToLog(line)
+        lastReply = ((lastReply?.count ?? 0) + 1, line)
         if line.hasPrefix("FAULT") {
             lastFault = String(line.dropFirst(6))
             if let sent = stopSentAt {
@@ -323,6 +358,8 @@ final class CutterLink: NSObject {
         rx = nil
         status = nil
         extra = nil
+        guardStatus = nil
+        lastReply = nil
         imu = nil
         imuPerSecond = 0
         rssi = nil

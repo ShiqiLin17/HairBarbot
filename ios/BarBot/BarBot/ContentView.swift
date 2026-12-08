@@ -21,14 +21,18 @@ struct ContentView: View {
             Tab("Track", systemImage: "face.dashed") {
                 TrackView()
             }
-            Tab("Depth Check", systemImage: "ruler") {
-                DepthCheckView()
-            }
             Tab("Cutter", systemImage: "antenna.radiowaves.left.and.right") {
                 CutterTestView()
             }
+            Tab("Guard", systemImage: "arrow.up.and.down.square") {
+                GuardView()
+            }
             Tab("Cutter Track", systemImage: "scope") {
                 CutterTrackView()
+            }
+            // Sixth tab: on iPhone it sits under "More".
+            Tab("Depth Check", systemImage: "ruler") {
+                DepthCheckView()
             }
         }
         .environment(heads)

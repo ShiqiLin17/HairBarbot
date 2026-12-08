@@ -56,6 +56,26 @@ nonisolated enum CutterGeometry {
         SIMD3(0.0300, -0.0826, -0.0010),
     ]
 
+    /// Guard length the CAD shows: home, 1/2" (12.7 mm), against the hard stop. The guard points
+    /// above, and the "guard" object in cutter.obj, are at this length.
+    static let cadGuardMm: Float = 12.7
+
+    /// The way the guard slides out: along the lead screw and rails, toward the head (−Y).
+    static let guardDirection = SIMD3<Float>(0, -1, 0)
+
+    /// How far the guard (and its contact points) sits from where the CAD has it, for a guard
+    /// length in mm. Nil (length unknown) = at home, as in the CAD.
+    static func guardOffset(lengthMm: Double?) -> SIMD3<Float> {
+        guard let lengthMm else { return .zero }
+        return guardDirection * max(0, Float(lengthMm) - cadGuardMm) / 1000
+    }
+
+    /// The guard contact points with the guard sticking out to this length.
+    static func guardPoints(lengthMm: Double?) -> [SIMD3<Float>] {
+        let offset = guardOffset(lengthMm: lengthMm)
+        return guardPoints.map { $0 + offset }
+    }
+
     /// The tag's printed left (x) and printed up (y) in the cutter frame, turned by
     /// `quarterTurns` counterclockwise as seen from outside. AprilTag's pose frame for a tag
     /// is x = printed left, y = printed up, z = x × y = into the plate.

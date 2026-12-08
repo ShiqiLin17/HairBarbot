@@ -1,52 +1,92 @@
 /*
-  HairBarbot handheld - firmware for the Rev 3 cutter board (Maker-ESP32)
-  ========================================================================
-  Two small ROLLERS on a carriage touch the scalp. A DC motor with an encoder moves that carriage,
-  which sets how far the blade is from the scalp = how long the hair is left (3..60 mm).
+  HairBarbot handheld - firmware for the Rev 3/4 cutter board (Maker-ESP32)
+  ==========================================================================
+  The GUARD slides out of the cutter on an M4 lead screw driven by an N20 DC motor with an encoder.
+  How far it sticks out sets how long the hair is left: 1/2" (12.7 mm, against the hard stop) up to
+  1-3/4" (44.45 mm).
 
-  This board (schematic: "BarBot Cutter Electronics" Rev 3):
-    - drives the roller motor (DC, on the board's motor driver) and holds it at a length using its encoder
-    - reads a BNO055 orientation sensor over I2C (SDA 21, SCL 22, RST 33, address 0x28) in IMUPLUS
+  This board (schematic: "BarBot Cutter Electronics" Rev 3/4):
+    - drives the guard motor and moves the guard to a length using its encoder
+    - reads a BNO055 orientation sensor over I2C (SDA 21, SCL 22, address 0x28; RST unwired) in IMUPLUS
       mode (gyro + accelerometer, no magnetometer: the motor is too close). Its samples go to the
       phone 100 times a second ("IM" lines), where they're fused with the AprilTag poses.
       The sensor is read by its own task, so the motor loop never waits on I2C.
     - reads three force sensors (FSR1..3), reported as raw numbers for now (not wired yet)
     - talks over USB serial AND Bluetooth (same commands on both)
+
+  GUARD CONTROL (ported from the team's guard firmware, HairBarbot_guard main.cpp, Dec 7 2026)
+    The encoder counts MOTOR turns. Slack between the nut and the guard makes the real guard lag the
+    screw whenever the screw reverses. So every length change ENDS WITH AN OUTWARD MOVE:
+      Hall mode (HALLMODE 1, needs the A1104 Hall sensor on IO35 and HALLCAL once):
+        1. run in until the Hall sensor sees the magnet
+        2. run out slowly until the reading crosses the trigger level = the ZERO (exact: the Hall sees
+           the guard itself, and the nut is now pushing outward)
+        3. keep going out to the new length
+      No-Hall mode (default until the Hall sensor is wired):
+        longer than now  -> straight out to the new length
+        shorter than now -> in to 1 mm short of it (never below 13.2 mm), then out to it
+        not homed yet    -> ERR: send HOME first
+    Lengths never go nearer the hard stop than 13.2 mm (SOFT_MIN_MM): driving a stalled motor into the
+    stop jams the screw. Only HOME touches the stop, and only when asked: it goes 1 mm out (so it always
+    has room), creeps in at 35% until the encoder stops for 100 ms (it must have moved >= 0.2 mm, else
+    FAULT HOME_NO_MOTION), calls that 12.7 mm, and backs off to 12.9 mm. Stuck = FAULT, never a harder push.
+    The guard length reported is the motor position minus the slack (BACKLASH, mm, default 0) while
+    the nut pushes outward, so a measured slack can be compensated without the Hall sensor.
+    Encoder: N20 30:1, 7 pulses per motor turn, every edge counted (4x) = 844 counts per screw turn,
+    0.716 mm per screw turn = ~1178 counts per mm (measured Dec 7 with calipers).
+    At power-up the guard is assumed to be at 1/2"; "homed" stays off until HOME (or H 1) confirms it.
   Rev 3 has no E-stop, no trigger, no clipper or vacuum relay, and no rolled-distance encoder.
-  The Hall sensor (GPIO 35) isn't connected yet, so homing is manual (see H below).
-  The older stepper version of this file is in the git history.
+  The older stepper and roller versions of this file are in the git history.
 
   Libraries (Arduino Library Manager): NimBLE-Arduino (2.x), ESP32Encoder. The BNO055 is driven
   directly through its registers (Wire), so no IMU library is needed. Board: "ESP32 Dev Module".
   Build + flash from the terminal (this board's USB chip needs the slower upload speed):
     arduino-cli compile --fqbn esp32:esp32:esp32 .
     arduino-cli upload  --fqbn esp32:esp32:esp32:UploadSpeed=115200 -p <port> .
+  POWER: the motor needs the DC jack (12 V). USB alone runs the ESP32 only.
 
-  Commands: one per line, 115200 baud on USB, or written over Bluetooth
-    H            start homing: the rollers drive out ~3 mm, then jog them with J
-    J <mm>       jog by this much while homing (+ = longer / out, - = shorter / in), max 10 mm per command
-    H 1          "the rollers are at their shortest now": that spot becomes 3 mm, board is READY
-    H 0          cancel homing
-    G <mm>       roller target length, 3..60 mm (ignored unless READY)
-    D <pwr> <ms> motor test: drive at pwr % (-100..100, + = out) for up to 500 ms. Not in FAULT.
-    K <counts>   set encoder counts per mm of roller travel (saved on the board). K alone prints it.
-    I            restart the orientation sensor (hardware reset, takes ~1 s, motor keeps running)
-    C            save the orientation sensor's calibration (when gyro and accel are calibrated);
-                 it's loaded again at every start. C 0 forgets it.
-    V 1 / V 0    also print the IM lines on USB (off by default: USB at 115200 can't keep up with
-                 them plus ST; lines that don't fit are skipped, never waited for)
-    S            stop now: motor off, FAULT
-    R            reset fault
-    ?            print one status line now
-    P            heartbeat (does nothing)
+  Commands: one per line, 115200 baud on USB, or written over Bluetooth. Not case-sensitive.
+    Length
+      L <mm> | <mm>   guard length, 13.2..44.45 mm (12.7..13.2 is clamped to 13.2). Needs HOME first.
+                      Sent while busy = done next.
+      LI <inches>     length in inches: 1 1/4, 1-1/4, 1.25, 3/4
+      G <mm>          same as L, for programs that re-send it often: acts only when it differs from
+                      the target by 0.5 mm or more (out-of-range values are clamped, no ERR)
+      H | HOME        home (see above): ends 0.2 mm off the 1/2" hard stop, at 12.9 mm
+      ZERO            Hall mode only: zero at the Hall trigger and stop there
+      MOVE <mm>       motor test: move by this much from here (+ = longer), encoder only, no zeroing.
+                      Answers "MOVED <asked> <encoder mm>". Needs homed.
+      S | STOP        stop now: motor off, FAULT          R  clear the fault
+    Manual homing (fallback)
+      H M             start manual homing         J <mm>  jog (+ = out), max 10 mm per command
+      H 1             "the guard is at 1/2" now": homed    H 0     cancel
+    Setup (saved on the board)
+      K <counts> | CPM <counts>   encoder counts per mm of guard travel (default 1178). Alone: print it
+      BACKLASH <mm>    slack between nut and guard, 0..3 mm (default 0). Alone: print it
+      HALLMODE 0|1     use the Hall sensor for zeroing (default 0 until it's wired). Alone: print it
+      HALLCAL          learn the Hall sensor: home, then out ~20 mm while recording it (Hall mode)
+      TRIGLEN <mm>     guard length at the trigger, from calipers after ZERO. TRIGLEN AUTO = estimate
+    Motor and IMU
+      D <pwr> <ms>     motor test: drive at pwr % (-100..100, + = out) for up to 500 ms
+      I                restart the orientation sensor (reset command over I2C, takes ~1 s)
+      C                save the orientation sensor's calibration (when gyro and accel are calibrated);
+                       it's loaded again at every start. C 0 forgets it.
+      V 1 / V 0        also print the IM lines on USB (off by default: USB at 115200 can't keep up with
+                       them plus ST; lines that don't fit are skipped, never waited for)
+    Info
+      STATUS | ?       everything in one block       HALL  Hall reading now
+      P                heartbeat (does nothing)      STREAM 1/0  accepted (always streaming)
   Board -> PC/phone
-    ST qw qx qy qz rolled guard target state flags        (50 Hz, same layout as before)
+    ST qw qx qy qz rolled guard target state flags        (50 Hz)
        qw..qz = orientation quaternion (BNO055, IMUPLUS: heading is relative and drifts slowly)
        rolled = always 0 (no rolled-distance encoder on Rev 3)
-       guard  = roller length now, mm (before homing: mm moved since power-up)
-       state  : 0 NOT_HOMED, 1 HOMING, 2 READY, 4 FAULT
-       flags  : 1 homed, 32 IMU OK, 256 phone connected, 512 motor powered
+       guard  = guard length now, mm          target = where it's going, mm
+       state  : 0 NOT_HOMED, 1 BUSY (homing, zeroing, moving, manual homing), 2 READY, 4 FAULT
+       flags  : 1 homed, 32 IMU OK, 256 phone connected, 512 motor powered, 1024 zeroed at the Hall
+                trigger since the last length change
                 (2 clipper, 4 vacuum, 8 E-stop OK, 16 roller encoder, 64 trigger, 128 permit: always 0)
+    GS step hall_mV zeroed trigLen cpm hallMode backlash  (10 Hz)
+       step = IDLE HOMING ZERO_IN ZERO_OUT MOVING SCAN_HOME SCAN_OUT TEST BACKOFF MANUAL (manual homing) FAULT
     EX counts pwm fsr1 fsr2 fsr3                         (10 Hz)
        counts = motor encoder count, pwm = motor power % now, fsr = raw 0..4095
     IM t_us qw qx qy qz ax ay az lx ly lz gx gy gz cal   (~100 Hz, one per new sensor sample;
@@ -58,7 +98,9 @@
        gx..gz   = turn rate, raw: 16 = 1 deg/s
        cal      = calibration status byte: bits 7-6 system, 5-4 gyro, 3-2 accel, 1-0 mag (3 = done)
        Over Bluetooth two IM lines usually share one notification (sent at least every 15 ms).
-    OK | DONE | HOMED | ERR <text> | FAULT <reason>
+    EVT CHANGING <from> <to> | EVT HOMING | EVT HOME <mm> | EVT ZEROING | EVT ZEROED <mm>
+      | EVT MOVING <mm> | EVT DONE <mm>
+    MOVED <asked> <moved> | OK <text> | DONE | HOMED | ERR <text> | FAULT <reason> | HALL ...
 
   Bluetooth (Bluetooth Low Energy, "Nordic UART Service" layout, so phone apps like nRF Connect work):
     name    HairBarbot-XXXX (last 4 hex digits of the chip's Bluetooth address, printed on USB at startup)
@@ -70,13 +112,15 @@
     One phone at a time. No pairing yet (prototype). USB and Bluetooth both work; STOP from either wins.
 
   SAFETY IN THIS FILE
-    1. STOP (S) turns the motor off at once, from USB or Bluetooth.
+    1. STOP (S) turns the motor off at once, from USB or Bluetooth, also in the middle of a move
+       (nothing here blocks: every move runs step by step from the 5 ms control tick).
     2. Motion guards, checked every 0.3 s while the motor is powered:
-         encoder barely moves                    -> motor off, FAULT STALL
+         encoder barely moves                    -> motor off, FAULT STALL (except while pushing into
+                                                    the hard stop on purpose: there it means "arrived")
          encoder moves opposite to the power     -> motor off, FAULT WRONG_WAY (encoder/motor direction
                                                     mismatch: without this the controller runs away)
-         powered 5 s without reaching the target -> motor off, FAULT MOVE_TIMEOUT
-    3. Lengths are clamped to 3..60 mm and refused until homed. Jogs are max 10 mm each.
+         one step takes longer than 20 s         -> motor off, FAULT MOVE_TIMEOUT
+    3. Lengths are limited to 13.2..44.45 mm; only HOME touches the hard stop, gently. Jogs max 10 mm.
     4. The motor never moves on its own at power-up.
 */
 
@@ -86,59 +130,119 @@
 #include <NimBLEDevice.h>
 #include <esp_mac.h>
 #include <esp_timer.h>
+#include <ctype.h>
+#include <math.h>
 
 // ---------------------------------------------------------------- Pins (Rev 3/4 schematic)
 const uint8_t PIN_MOT1 = 13, PIN_MOT2 = 27;   // motor channel M0 (DIP switch on "Motor")
 const uint8_t PIN_M1A = 4, PIN_M1B = 2;       // motor channel M1: unused, held off
 const uint8_t PIN_ENCA = 26, PIN_ENCB = 25;   // motor encoder
-const uint8_t PIN_IMU_SDA = 21, PIN_IMU_SCL = 22, PIN_IMU_RST = 33;   // BNO055, I2C address 0x28
+const uint8_t PIN_IMU_SDA = 21, PIN_IMU_SCL = 22;   // BNO055, I2C address 0x28
+// BNO055 RST: leave the wire to IO33 UNCONNECTED. Motor noise on it kept resetting the IMU during moves
+// (2026-12-08); the Adafruit board pulls RST high itself. The firmware resets the IMU with its RST_SYS
+// command over I2C instead, and leaves IO33 as an input in case the wire is still there.
+const uint8_t PIN_IMU_RST = 33;
 const uint8_t PIN_IMU_INT = 14;               // BNO055 INT: motion events only (no data-ready), unused
-const uint8_t PIN_HALL = 35;                  // A1104 Hall switch (not connected yet, unused)
+const uint8_t PIN_HALL = 35;                  // A1104 Hall switch, 10k pull-up to 3.3 V (input-only ADC1 pin)
 const uint8_t PIN_FSR[3] = {36, 39, 34};      // force sensors TOUCH1..3 (analog)
 
 // ---------------------------------------------------------------- Tunables
-const float GUARD_MIN = 3.0, GUARD_MAX = 60.0;
-const float HOME_BACKOFF_MM = 3.0;     // how far H drives out before you jog in
+const float GUARD_MIN = 12.7;          // 1/2": the hard stop
+const float GUARD_MAX = 44.45;         // 1-3/4"
 const float JOG_MAX_MM = 10.0;
-const int   MOTOR_DIR = 1;             // flip to -1 if positive power moves the rollers IN
+const int   MOTOR_DIR = 1;             // flip to -1 if positive power moves the guard IN
 const int   ENC_DIR = -1;              // flip if moving OUT makes the count go down. -1: measured 2026-12-03
-                                       // (+ power moved the rollers out while the raw count went down)
-const float DEFAULT_COUNTS_PER_MM = 100.0;   // placeholder until measured: set with "K <counts>"
-const float KP = 40.0;                 // motor power % per mm of error
-const float PWM_MIN = 25.0;            // least power that still moves the carriage (tune)
-const float PWM_MAX = 80.0;
-const float DEADBAND_MM = 0.05;        // close enough: motor off
+                                       // (+ power moved it out while the raw count went down)
+const float DEFAULT_COUNTS_PER_MM = 1178.0;   // 4x counts per mm of guard travel (Dec 7 calipers test)
+// Motor power, % (the guard firmware's 0..255 PWM values / 2.55)
+const float KP = 47.0;                 // % per mm of error (was 120 PWM/mm)
+const float PWM_MIN = 35.0;            // least power that still moves the guard (was 90)
+const float PWM_MAX = 100.0;
+const float IN_PCT = 67.0;             // zeroing: running in toward the magnet (was 170)
+const float OUT_PCT = 47.0;            // zeroing / Hall scan: slow run out across the trigger (was 120)
+const float DEADBAND_MM = 0.05;        // close enough
+const unsigned long SETTLE_MS = 40;    // brake this long, then check the length again
+const int   MAX_CORRECTIONS = 5;
+const float SOFT_MIN_MM = GUARD_MIN + 0.5;   // lengths never go nearer the hard stop than this (only HOME touches it)
+const float HOME_PCT = 35.0;           // HOME creeps into the stop at this (the least power that moves the guard)
+const unsigned long HOME_STOP_MS = 100;      // HOME: no encoder counts this long = at the stop
+const float HOME_RUNUP_MM = 1.0;       // HOME first goes this far off the stop, so it always has room to approach
+const float HOME_MIN_TRAVEL_MM = 0.2;  // ...and must move at least this much on the way in, or it faults
+const float HOME_BACKOFF_MM = 0.2;     // then backs off the stop (ends at 12.9 mm) so the screw isn't left jammed
+const float BACKOFF_PCT = 45.0;        // back-off power (stuck = FAULT STALL, never a harder kick)
+const float PRE_IN_MM = 1.0;           // no-Hall mode: a shorter length goes this far past, then out
+const float SCAN_TRAVEL_MM = 20.0;     // Hall scan: motor travel (more than the slack + the magnet's range)
+const float MIN_HALL_RANGE_MV = 150.0; // home vs far must differ at least this much
 const unsigned long STALL_MS = 300;    // motion is checked over windows this long while powered:
-const long  STALL_COUNTS = 3;          //   moved less than this = stalled; moved more than this the
-                                       //   wrong way = encoder backwards
-const unsigned long MOVE_TIMEOUT_MS = 5000;   // powered this long without reaching the target = fault
-const uint32_t PWM_FREQ = 20000;
+const long  STALL_COUNTS = 3;          //   moved less than this = stalled (or at the hard stop);
+                                       //   moved more than this the wrong way = encoder backwards
+const unsigned long STEP_TIMEOUT_MS = 20000;  // one step powered this long = fault
+const uint32_t PWM_FREQ = 1000;      // Hz, same as the guard firmware's analogWrite (its powers were tuned at this)
 const uint8_t PWM_BITS = 8;
 const unsigned long STATUS_MS = 20, EXTRA_MS = 100, CONTROL_MS = 5;
 
 // ---------------------------------------------------------------- Objects / state
 ESP32Encoder encoder;
-Preferences prefs;
+Preferences prefs;                     // "hairbarbot": counts per mm
+Preferences guardPrefs;                // "hbguard": Hall + slack settings
 
-enum { ST_NOT_HOMED = 0, ST_HOMING = 1, ST_READY = 2, ST_FAULT = 4 };
+enum { ST_NOT_HOMED = 0, ST_BUSY = 1, ST_READY = 2, ST_FAULT = 4 };
 uint8_t state = ST_NOT_HOMED;
-bool homed = false;
+bool homed = false;                    // HOME / H 1 / a Hall zero confirmed where the guard is
+bool zeroed = false;                   // zeroed at the Hall trigger since the last length change
+bool manualHoming = false;             // H M ... H 1
 bool imuToUsb = false;                 // V 1: IM lines on USB too
 float countsPerMm = DEFAULT_COUNTS_PER_MM;
-float offsetMm = 0;                    // length = counts / countsPerMm + offsetMm
-float targetMm = 0;
-bool tracking = false;                 // true: the controller holds targetMm
+float offsetMm = 0;                    // motor position = counts / countsPerMm + offsetMm
+float guardPos = GUARD_MIN;            // guard length (motor position minus the slack, see updateGuard)
+float targetMm = GUARD_MIN;
+float pendingMm = NAN;                 // a length asked for while busy: done next
 float pwmNow = 0;                      // motor power %, + = out
+bool braking = false;
+unsigned long brakeUntil = 0;          // braking (settling) until this time
 unsigned long testUntil = 0;           // motor test (D) running until this time
 unsigned long lastStatusMs = 0, lastExtraMs = 0, lastControlMs = 0, lastImuMs = 0;
 unsigned long windowStartMs = 0;       // motion guard window (see controlMotor)
 long windowCounts = 0;
 int windowSign = 0;                    // sign of the motor power during this window
-unsigned long poweredSinceMs = 0;      // when the motor last went from off to powered
 float qw = 1, qx = 0, qy = 0, qz = 0;
 const size_t CMD_LEN = 64;
 char rxBuf[CMD_LEN];
 uint8_t rxLen = 0;
+
+// Saved guard settings (from the guard firmware)
+struct GuardSettings {
+  bool  hallMode = false;              // zero with the Hall sensor
+  bool  hallCal = false;               // HALLCAL done
+  float hallHome = 0, hallFar = 0, hallTrig = 0;   // mV
+  float trigLen = GUARD_MIN + 1.0f;    // guard length at the trigger crossing (going out)
+  bool  trigManual = false;            // trigLen measured with calipers (TRIGLEN) instead of estimated
+  float backlashMm = 0;                // slack between nut and guard
+} gcfg;
+
+// Moves run as a short list of steps, one at a time, from the 5 ms control tick.
+enum Step : uint8_t { STEP_IDLE, STEP_HOMING, STEP_ZERO_IN, STEP_ZERO_OUT, STEP_MOVING, STEP_SCAN_HOME,
+                      STEP_SCAN_OUT, STEP_TEST, STEP_BACKOFF };
+const char* STEP_NAME[] = {"IDLE", "HOMING", "ZERO_IN", "ZERO_OUT", "MOVING", "SCAN_HOME", "SCAN_OUT", "TEST", "BACKOFF"};
+enum Job : uint8_t { JOB_NONE, JOB_LENGTH, JOB_ZERO, JOB_SCAN, JOB_MOVE, JOB_JOG };
+struct Stage { Step step; float target; };
+Stage plan[4];
+uint8_t planLen = 0, planIdx = 0;
+Step step = STEP_IDLE;
+Job job = JOB_NONE;
+float stageTarget = 0;
+float jobFrom = 0, moveAsked = 0;
+unsigned long stepStartMs = 0;
+int corrections = 0, lastSign = 0;
+bool atStop = false;                   // pushed into the hard stop during this step
+unsigned long scanWaitUntil = 0;
+long homeStartC = 0, homeLastC = 0;    // HOMING: counts at the step start / last change
+unsigned long homeLastMoveMs = 0;
+const int SCAN_MAX = 600;
+float scanMv[SCAN_MAX];
+long  scanC[SCAN_MAX];
+int   scanN = 0;
+long  scanC0 = 0, scanNextC = 0, scanStepC = 1;
 
 // ---------------------------------------------------------------- Bluetooth state
 // Bluetooth callbacks run on their own task. They never run commands themselves: lines go into
@@ -156,9 +260,35 @@ char bleName[20];
 
 // ---------------------------------------------------------------- Helpers
 long counts() { return ENC_DIR * (long)encoder.getCount(); }
-float lengthMm() { return counts() / countsPerMm + offsetMm; }
+float motorMm() { return counts() / countsPerMm + offsetMm; }
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 bool imuOk() { return lastImuMs != 0 && millis() - lastImuMs < 200; }
+
+// The guard follows the motor with slack (a "play" model): pushing in, the nut carries the guard
+// with it (guard = motor); pushing out, the guard trails the motor by the slack (guard = motor - slack).
+// In between (just after a reversal), the nut crosses the slack and the guard doesn't move.
+void updateGuard() {
+  float m = motorMm();
+  if (m - guardPos > gcfg.backlashMm) guardPos = m - gcfg.backlashMm;
+  else if (m < guardPos) guardPos = m;
+}
+float lengthMm() { updateGuard(); return guardPos; }
+// Say where the motor and the guard are now.
+void setPosition(float motor, float guardLen) {
+  offsetMm = motor - counts() / countsPerMm;
+  guardPos = guardLen;
+}
+
+// "S" or "STOP" (any case, spaces around): the stop command, handled before anything queued.
+bool isStopLine(const char* l) {
+  while (*l == ' ') l++;
+  char w[6];
+  int n = 0;
+  while (*l && *l != ' ' && n < 5) w[n++] = toupper((unsigned char)*l++);
+  w[n] = 0;
+  while (*l == ' ') l++;
+  return *l == 0 && (strcmp(w, "S") == 0 || strcmp(w, "STOP") == 0);
+}
 
 // Send bytes (whole lines, each ending in \n) to the phone, split to fit the link's packet size.
 void bleSendRaw(const char* data, int n) {
@@ -185,54 +315,359 @@ void reply(const char* line) {
   bleSend(line);
 }
 
+// Formatted reply (USB + phone).
+void replyf(const char* fmt, ...) {
+  char buf[160];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  reply(buf);
+}
+
 // ---------------------------------------------------------------- Motor
-// power in %, + = rollers out (longer). 0 = off (both inputs low = coast).
+// power in %, + = guard out (longer). 0 = off (both inputs low = coast).
 void setMotor(float power) {
   power = clampf(power, -100, 100);
   pwmNow = power;
+  braking = false;
   float p = power * MOTOR_DIR;
   uint32_t duty = (uint32_t)(fabsf(p) / 100.0f * ((1 << PWM_BITS) - 1) + 0.5f);
+  if (fabsf(p) >= 100.0f) duty = 1 << PWM_BITS;     // 100 % = fully on (255/256 would still switch)
   if (p > 0)      { ledcWrite(PIN_MOT1, duty); ledcWrite(PIN_MOT2, 0); }
   else if (p < 0) { ledcWrite(PIN_MOT1, 0);    ledcWrite(PIN_MOT2, duty); }
   else            { ledcWrite(PIN_MOT1, 0);    ledcWrite(PIN_MOT2, 0); }
 }
 
+// Both inputs high = brake, for SETTLE_MS (the control tick waits, then lets the motor coast).
+void brakeNow() {
+  pwmNow = 0;
+  braking = true;
+  uint32_t full = (1 << PWM_BITS) - 1;
+  ledcWrite(PIN_MOT1, full);
+  ledcWrite(PIN_MOT2, full);
+  brakeUntil = millis() + SETTLE_MS;
+  if (brakeUntil == 0) brakeUntil = 1;
+}
+
 void motorOff() {
-  tracking = false;
   testUntil = 0;
+  brakeUntil = 0;
+  step = STEP_IDLE;
+  job = JOB_NONE;
+  planLen = planIdx = 0;
   setMotor(0);
 }
 
 void fault(const char* why) {
   motorOff();
+  zeroed = false;
+  manualHoming = false;
+  pendingMm = NAN;
   if (state != ST_FAULT) {
     state = ST_FAULT;
-    char buf[48];
-    snprintf(buf, sizeof(buf), "FAULT %s", why);
-    reply(buf);
+    replyf("FAULT %s", why);
   }
 }
 
-// Runs every CONTROL_MS: motor test, position hold, stall guard.
+bool busy() { return step != STEP_IDLE || brakeUntil != 0; }
+
+void updateState() {
+  if (state == ST_FAULT) return;
+  if (busy() || manualHoming) state = ST_BUSY;
+  else state = homed ? ST_READY : ST_NOT_HOMED;
+}
+
+// ---------------------------------------------------------------- Hall sensor (IO35)
+float hallMv() {
+  long s = 0;
+  for (int i = 0; i < 8; i++) s += analogReadMilliVolts(PIN_HALL);
+  return s / 8.0f;
+}
+// "how far toward the magnet": 0 = far, 1 = home (works whichever way the voltage goes)
+float hallFrac(float mv) {
+  float range = gcfg.hallHome - gcfg.hallFar;
+  if (fabsf(range) < 1) return 0;
+  return (mv - gcfg.hallFar) / range;
+}
+
+// ---------------------------------------------------------------- Saved guard settings
+void saveGuard() {
+  guardPrefs.putBytes("cfg", &gcfg, sizeof(gcfg));
+}
+void loadGuard() {
+  if (guardPrefs.getBytesLength("cfg") == sizeof(gcfg)) guardPrefs.getBytes("cfg", &gcfg, sizeof(gcfg));
+}
+
+// ---------------------------------------------------------------- Moves, step by step
+void finishJob();
+bool setLength(float t);
+
+void addStage(Step s, float target) {
+  if (planLen < 4) plan[planLen++] = {s, target};
+}
+
+void beginStage() {
+  step = plan[planIdx].step;
+  stageTarget = plan[planIdx].target;
+  stepStartMs = millis();
+  corrections = 0;
+  lastSign = 0;
+  atStop = false;
+  scanWaitUntil = 0;
+  homeStartC = homeLastC = counts();
+  homeLastMoveMs = millis();
+  switch (step) {
+    case STEP_HOMING:
+    case STEP_SCAN_HOME: reply("EVT HOMING"); break;
+    case STEP_ZERO_IN: reply("EVT ZEROING"); break;
+    case STEP_MOVING:
+      if (job != JOB_JOG) replyf("EVT MOVING %.2f", stageTarget);
+      break;
+    default: break;
+  }
+}
+
+void startPlan(Job j) {
+  job = j;
+  planIdx = 0;
+  if (planLen == 0) { finishJob(); return; }
+  beginStage();
+  updateState();
+}
+
+void finishJob() {
+  Job j = job;
+  step = STEP_IDLE;
+  job = JOB_NONE;
+  planLen = planIdx = 0;
+  setMotor(0);
+  if (state != ST_FAULT) {
+    float len = lengthMm();
+    if (j == JOB_LENGTH) {
+      replyf("EVT DONE %.2f", len);
+      reply("DONE");
+    } else if (j == JOB_MOVE) {
+      replyf("MOVED %.3f %.3f", moveAsked, len - jobFrom);
+      replyf("EVT DONE %.2f", len);
+      reply("DONE");
+    } else if (j == JOB_ZERO) {
+      targetMm = len;
+      replyf("OK zeroed: guard at the trigger, %.2f mm. Measure it, then TRIGLEN <mm> if it differs", len);
+    }
+  }
+  updateState();
+  if (!isnan(pendingMm) && state != ST_FAULT) {
+    float next = pendingMm;
+    pendingMm = NAN;
+    setLength(next);
+  }
+}
+
+// The current step is finished: brake to settle, then the next step (or the end).
+void stageDone(bool settle) {
+  if (settle) brakeNow(); else setMotor(0);
+  planIdx++;
+  if (planIdx < planLen) beginStage();
+  else if (settle) { step = STEP_IDLE; }   // finishJob runs when the brake ends (controlMotor)
+  else finishJob();
+}
+
+// Reached the hard stop while pushing in on purpose.
+void stopReached() {
+  setMotor(0);
+  atStop = true;
+  switch (step) {
+    case STEP_HOMING:
+      setPosition(GUARD_MIN, GUARD_MIN);
+      homed = true;
+      zeroed = false;            // at home, but the nut is pulling: the next length change zeroes again
+      if (gcfg.hallMode && gcfg.hallCal) {
+        float mv = hallMv();
+        if (hallFrac(mv) < 0.5f)
+          replyf("ERR at the hard stop but the Hall reads %.0f mV (home was %.0f): magnet moved? Run HALLCAL",
+                 mv, gcfg.hallHome);
+      }
+      replyf("EVT HOME %.2f", GUARD_MIN);
+      stageDone(false);
+      break;
+    case STEP_ZERO_IN:
+      setPosition(GUARD_MIN, GUARD_MIN);
+      homed = true;
+      if (hallFrac(hallMv()) < 0.6f) {
+        fault("ZERO: at the hard stop but the Hall doesn't see the magnet (check sensor/magnet, then HALLCAL)");
+        return;
+      }
+      stageDone(false);
+      break;
+    case STEP_SCAN_HOME:
+      setPosition(GUARD_MIN, GUARD_MIN);
+      homed = true;
+      scanWaitUntil = millis() + 100;   // let the reading settle, then record "home"
+      break;
+    default: break;
+  }
+}
+
+bool stopIsGoal() { return step == STEP_ZERO_IN || step == STEP_SCAN_HOME; }   // HOMING checks its own (100 ms)
+
+// Hall scan done: work out the trigger level (the guard firmware's hallScan).
+void finishScan() {
+  setMotor(0);
+  int n = scanN;
+  if (n < 20) { reply("ERR Hall scan: too few samples"); finishJob(); return; }
+  int k0 = n - max(5, n / 10);
+  float far = 0;
+  for (int i = k0; i < n; i++) far += scanMv[i];
+  far /= (n - k0);
+  float home = gcfg.hallHome;          // recorded at the hard stop (SCAN_HOME)
+  float range = home - far;
+  if (fabsf(range) < MIN_HALL_RANGE_MV) {
+    gcfg.hallCal = false;
+    saveGuard();
+    replyf("ERR Hall: home %.0f mV vs far %.0f mV, no magnet seen. Check the wiring (IO35, 3.3V, GND, pull-up), "
+           "the magnet side facing the sensor", home, far);
+    finishJob();
+    return;
+  }
+  int iFirst = -1, iTrig = -1;
+  for (int i = 0; i < n; i++) {
+    float f = (scanMv[i] - far) / range;   // 1 at home .. 0 far
+    if (iFirst < 0 && f < 0.95f) iFirst = i;
+    if (iTrig < 0 && f < 0.5f) { iTrig = i; break; }
+  }
+  if (iTrig < 0 || iFirst < 0) { reply("ERR Hall: the reading never crossed half way. Nothing saved."); finishJob(); return; }
+  float xAuto = (scanC[iTrig] - scanC[iFirst]) / countsPerMm;
+  bool stepLike = xAuto < 0.15f;
+  gcfg.hallFar = far;
+  gcfg.hallTrig = far + 0.5f * range;
+  gcfg.hallCal = true;
+  if (!gcfg.trigManual) gcfg.trigLen = GUARD_MIN + xAuto;
+  saveGuard();
+  // We crossed the trigger going out: that's a zero. Re-base the position on it.
+  float motorNow = gcfg.trigLen + gcfg.backlashMm + (counts() - scanC[iTrig]) / countsPerMm;
+  setPosition(motorNow, motorNow - gcfg.backlashMm);
+  zeroed = true;
+  replyf("HALL home %.0f mV, far %.0f mV, trigger %.0f mV, trigger at %.2f mm (%s)", home, far, gcfg.hallTrig,
+         gcfg.trigLen, gcfg.trigManual ? "measured" : "estimated");
+  if (stepLike && !gcfg.trigManual)
+    reply("NOTE the reading jumps like a switch (A1104): measure the trigger length once: ZERO, then calipers, then TRIGLEN <mm>");
+  reply("OK Hall sensor learned and saved");
+  targetMm = lengthMm();
+  finishJob();
+}
+
+// One control tick of the current step.
+void runStep() {
+  unsigned long now = millis();
+  switch (step) {
+    case STEP_HOMING: {
+      // Creep in; HOME_STOP_MS without a count = at the stop. It must have moved on the way in, so
+      // "too little power to move" is never taken for "at the stop".
+      long c = counts();
+      if (c != homeLastC) { homeLastC = c; homeLastMoveMs = now; }
+      if (now - homeLastMoveMs >= HOME_STOP_MS) {
+        if (labs(c - homeStartC) >= (long)(HOME_MIN_TRAVEL_MM * countsPerMm)) stopReached();
+        else fault("HOME_NO_MOTION (guard didn't move in: jammed, or HOME_PCT too low)");
+        break;
+      }
+      bool fast = gcfg.hallMode && gcfg.hallCal && hallFrac(hallMv()) < 0.6f;   // Hall: fast until the magnet is near
+      setMotor(fast ? -IN_PCT : -HOME_PCT);
+      break;
+    }
+    case STEP_SCAN_HOME:
+      if (!atStop) { setMotor(-HOME_PCT); break; }
+      if ((long)(now - scanWaitUntil) < 0) break;
+      gcfg.hallHome = hallMv();
+      scanN = 0;
+      scanC0 = counts();
+      scanNextC = scanC0;
+      scanStepC = max(1L, (long)lroundf(SCAN_TRAVEL_MM * countsPerMm) / (SCAN_MAX - 1));
+      reply("EVT SCAN (learning the Hall sensor: the guard goes out ~20 mm of motor travel)");
+      planIdx++;
+      beginStage();                                  // SCAN_OUT
+      break;
+    case STEP_SCAN_OUT: {
+      long c = counts();
+      if (c >= scanNextC && scanN < SCAN_MAX) {
+        scanC[scanN] = c;
+        scanMv[scanN] = hallMv();
+        scanN++;
+        scanNextC = c + scanStepC;
+      }
+      if (c - scanC0 >= (long)lroundf(SCAN_TRAVEL_MM * countsPerMm)) { finishScan(); break; }
+      setMotor(OUT_PCT);
+      break;
+    }
+    case STEP_ZERO_IN:
+      if (hallFrac(hallMv()) > 0.75f) { stageDone(true); break; }   // the magnet is close
+      setMotor(-IN_PCT);
+      break;
+    case STEP_ZERO_OUT:
+      if (hallFrac(hallMv()) < 0.5f) {               // crossed the trigger going out: the ZERO
+        setPosition(gcfg.trigLen + gcfg.backlashMm, gcfg.trigLen);
+        zeroed = true;
+        replyf("EVT ZEROED %.2f", gcfg.trigLen);
+        stageDone(true);
+        break;
+      }
+      setMotor(OUT_PCT);
+      break;
+    case STEP_MOVING: {
+      float err = stageTarget - lengthMm();
+      if (fabsf(err) <= DEADBAND_MM) {
+        if (lastSign != 0) {                         // just arrived: brake, settle, look again
+          lastSign = 0;
+          corrections++;
+          brakeNow();
+          break;
+        }
+        stageDone(true);
+        break;
+      }
+      if (corrections > MAX_CORRECTIONS) { stageDone(true); break; }
+      int sign = err > 0 ? 1 : -1;
+      if (lastSign != 0 && sign != lastSign) {       // overshot: brake before reversing
+        lastSign = 0;
+        corrections++;
+        brakeNow();
+        break;
+      }
+      lastSign = sign;
+      setMotor(sign * clampf(KP * fabsf(err), PWM_MIN, PWM_MAX));
+      break;
+    }
+    case STEP_BACKOFF:                               // after HOME: off the hard stop, then brake
+      if (lengthMm() >= stageTarget) { stageDone(true); break; }
+      setMotor(BACKOFF_PCT);
+      break;
+    case STEP_TEST:
+      if ((long)(now - testUntil) >= 0) {
+        testUntil = 0;
+        brakeNow();                                  // brake, don't coast on (~2.5 mm otherwise)
+        zeroed = false;
+        step = STEP_IDLE;
+        targetMm = lengthMm();
+        updateState();
+      }
+      break;
+    default: break;
+  }
+}
+
+// Runs every CONTROL_MS: the current step, then the motion guards.
 void controlMotor() {
   unsigned long now = millis();
-  if (testUntil) {
-    if ((long)(now - testUntil) >= 0) {        // test over: stop, and hold here from now on
-      testUntil = 0;
+  updateGuard();
+  if (brakeUntil) {
+    if ((long)(now - brakeUntil) >= 0) {
+      brakeUntil = 0;
       setMotor(0);
-      targetMm = lengthMm();
-      tracking = (state == ST_READY || state == ST_HOMING);
+      if (step == STEP_IDLE && job != JOB_NONE) finishJob();   // the last step ended with a brake
     }
-  } else if (tracking) {
-    float err = targetMm - lengthMm();
-    if (fabsf(err) < DEADBAND_MM) setMotor(0);
-    else {
-      float p = clampf(KP * err, -PWM_MAX, PWM_MAX);
-      if (fabsf(p) < PWM_MIN) p = p > 0 ? PWM_MIN : -PWM_MIN;
-      setMotor(p);
-    }
-  } else {
-    setMotor(0);
+  } else if (step != STEP_IDLE) {
+    if (step != STEP_TEST && now - stepStartMs > STEP_TIMEOUT_MS) { fault("MOVE_TIMEOUT"); return; }
+    runStep();
   }
 
   // motion guards: every STALL_MS of power in one direction, the encoder must have moved
@@ -240,7 +675,6 @@ void controlMotor() {
   // so the motor coasting on after a reversal doesn't count.
   long c = counts();
   int sign = pwmNow > 0 ? 1 : (pwmNow < 0 ? -1 : 0);
-  if (sign == 0) poweredSinceMs = now;
   if (sign != windowSign) {
     windowSign = sign;
     windowStartMs = now;
@@ -248,11 +682,84 @@ void controlMotor() {
   } else if (sign != 0 && now - windowStartMs >= STALL_MS) {
     long moved = (c - windowCounts) * sign;      // + = the way the power pushes
     if (moved < -STALL_COUNTS) { fault("WRONG_WAY"); return; }
-    if (moved < STALL_COUNTS) { fault("STALL"); return; }
+    if (moved < STALL_COUNTS) {
+      if (sign < 0 && stopIsGoal()) { stopReached(); windowSign = 0; return; }
+      fault("STALL");
+      return;
+    }
     windowStartMs = now;
     windowCounts = c;
   }
-  if (sign != 0 && now - poweredSinceMs > MOVE_TIMEOUT_MS) fault("MOVE_TIMEOUT");
+}
+
+// ---------------------------------------------------------------- Length change
+// HOME: off the stop a little (so it always has room), creep in until it stops, back off.
+// Runs only when asked (HOME / H); lengths never touch the stop.
+void planHome() {
+  float from = lengthMm();
+  addStage(STEP_MOVING, homed ? GUARD_MIN + HOME_RUNUP_MM : from + HOME_RUNUP_MM);
+  addStage(STEP_HOMING, 0);
+  addStage(STEP_BACKOFF, GUARD_MIN + HOME_BACKOFF_MM);
+}
+
+bool startHome() {
+  if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return false; }
+  if (manualHoming) { reply("ERR finish manual homing first (H 1 or H 0)"); return false; }
+  if (busy()) { reply("ERR busy"); return false; }
+  float from = lengthMm();
+  planLen = 0;
+  planHome();
+  zeroed = false;
+  targetMm = GUARD_MIN + HOME_BACKOFF_MM;
+  replyf("EVT CHANGING %.2f %.2f", from, targetMm);
+  startPlan(JOB_LENGTH);
+  return true;
+}
+
+bool setLength(float t) {
+  if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return false; }
+  if (manualHoming) { reply("ERR finish manual homing first (H 1 or H 0)"); return false; }
+  if (!homed) { reply("ERR not homed: send HOME first (or H M for manual homing)"); return false; }
+  if (t < GUARD_MIN - 0.05f || t > GUARD_MAX + 0.05f) {
+    replyf("ERR %.2f mm is outside %.2f to %.2f mm", t, GUARD_MIN, GUARD_MAX);
+    return false;
+  }
+  if (t < SOFT_MIN_MM) {
+    replyf("OK %.2f mm is closer to the hard stop than %.2f: going to %.2f (HOME goes to the stop)", t,
+           SOFT_MIN_MM, SOFT_MIN_MM);
+    t = SOFT_MIN_MM;
+  }
+  t = clampf(t, SOFT_MIN_MM, GUARD_MAX);
+  if (busy()) {
+    if (step == STEP_TEST || job == JOB_SCAN || job == JOB_ZERO) { reply("ERR busy"); return false; }
+    pendingMm = t;                                   // after the current change
+    targetMm = t;
+    return true;
+  }
+  float from = lengthMm();
+  planLen = 0;
+  if (gcfg.hallMode) {
+    if (!gcfg.hallCal) { reply("ERR Hall mode: run HALLCAL first (or HALLMODE 0)"); return false; }
+    if (t < gcfg.trigLen + 0.2f) {
+      replyf("ERR %.2f mm: lengths between 1/2\" (%.2f) and the trigger (%.2f) can't be set outward. Use HOME or %.2f+",
+             t, GUARD_MIN, gcfg.trigLen, gcfg.trigLen + 0.2f);
+      return false;
+    }
+    addStage(STEP_ZERO_IN, 0);
+    addStage(STEP_ZERO_OUT, 0);
+    addStage(STEP_MOVING, t + 0.8f * DEADBAND_MM);   // approach outward: aim a hair long so it stops centred
+  } else {
+    if (t < from - DEADBAND_MM) {                    // shorter: go in past it first (never past the soft minimum)
+      float in = fmaxf(t - PRE_IN_MM, SOFT_MIN_MM);
+      if (in < from - DEADBAND_MM) addStage(STEP_MOVING, in);
+    }
+    addStage(STEP_MOVING, t + 0.8f * DEADBAND_MM);
+  }
+  zeroed = false;
+  targetMm = t;
+  replyf("EVT CHANGING %.2f %.2f", from, t);
+  startPlan(JOB_LENGTH);
+  return true;
 }
 
 // ---------------------------------------------------------------- Orientation sensor (BNO055, I2C)
@@ -275,9 +782,11 @@ const uint8_t BNO_OFFSETS_LEN = 22;           // calibration offsets 0x55..0x6A
 // where each part sits in the block read from BNO_DATA
 const uint8_t D_ACC = 0, D_GYR = 12, D_QUA = 24, D_LIA = 32, D_GRV = 38, D_CAL = 45;
 const TickType_t IMU_PERIOD = pdMS_TO_TICKS(5);
-const int IMU_MAX_FAILS = 5;                  // reads failed in a row: reset the sensor
+const unsigned long IMU_FAIL_RESET_MS = 300;  // reads failing this long: reset the sensor (shorter glitches,
+                                              // e.g. a motor starting, just lose a few samples; a reset ~1 s)
 const unsigned long IMU_STUCK_MS = 500;       // reads work but no new sample this long: reset it
-const int IMU_MAX_AUTO_RESTARTS = 3;          // then give up until I
+const unsigned long IMU_RETRY_MS = 2000;      // not running (setup failed): try again this often
+bool imuStartQuiet = false;                   // retries don't repeat the setup error
 
 struct ImuSample {
   int64_t tUs;                                // esp_timer time of the reading
@@ -328,18 +837,18 @@ bool bnoSetMode(uint8_t mode) {
   return ok;
 }
 
-// Hardware reset, then set up: IMUPLUS, external crystal, saved calibration. Takes ~0.7-1 s.
+// Reset (by command over I2C, see PIN_IMU_RST), then set up: IMUPLUS, external crystal, saved
+// calibration. Takes ~0.7-1 s.
 bool bnoStart() {
-  digitalWrite(PIN_IMU_RST, LOW);
-  vTaskDelay(pdMS_TO_TICKS(2));
-  digitalWrite(PIN_IMU_RST, HIGH);
+  bnoWrite(BNO_PAGE_ID, 0);
+  if (bnoWrite(BNO_SYS_TRIGGER, 0x20)) vTaskDelay(pdMS_TO_TICKS(50));   // RST_SYS; not answering: just look for it
   uint8_t id = 0;
   for (int i = 0; i < 100 && id != 0xA0; i++) {      // boots in ~650 ms
     vTaskDelay(pdMS_TO_TICKS(10));
     if (!bnoRead(BNO_CHIP_ID, &id, 1)) id = 0;
   }
   if (id != 0xA0) {
-    imuMsg("ERR IMU not found on I2C (0x28). Check power/SDA 21/SCL 22, then send I to retry");
+    if (!imuStartQuiet) imuMsg("ERR IMU not found on I2C (0x28). Check power/SDA 21/SCL 22; retrying every 2 s");
     return false;
   }
   vTaskDelay(pdMS_TO_TICKS(50));                     // answers its ID before it's ready for setup
@@ -360,8 +869,8 @@ bool bnoStart() {
   }
   if (!ok || (mode & 0x0F) != BNO_MODE_IMUPLUS) {
     char m[96];
-    snprintf(m, sizeof(m), "ERR IMU found but setup failed (mode 0x%02X). Send I to retry", mode);
-    imuMsg(m);
+    snprintf(m, sizeof(m), "ERR IMU found but setup failed (mode 0x%02X); retrying every 2 s", mode);
+    if (!imuStartQuiet) imuMsg(m);
     return false;
   }
   imuMsg(restored ? "OK IMU started (IMUPLUS, saved calibration loaded)"
@@ -393,10 +902,11 @@ int16_t le16(const uint8_t* p) { return (int16_t)(p[0] | (p[1] << 8)); }
 
 void imuTask(void*) {
   imuPrefs.begin("hbimu", false);
-  Wire.begin(PIN_IMU_SDA, PIN_IMU_SCL, 400000);
+  Wire.begin(PIN_IMU_SDA, PIN_IMU_SCL, 100000);   // 100 kHz (as the guard firmware): sturdier against motor noise
   Wire.setTimeOut(20);                               // ms; the BNO055 stretches the clock
   bool running = bnoStart();
-  int fails = 0, autoRestarts = 0;
+  unsigned long firstFailMs = 0;               // 0 = last read worked
+  unsigned long lastStartMs = millis();
   unsigned long lastNewMs = millis();
   uint8_t prev[BNO_DATA_LEN] = {0};
   TickType_t wake = xTaskGetTickCount();
@@ -405,25 +915,37 @@ void imuTask(void*) {
     uint8_t req = imuRequest;
     if (req != IMU_REQ_NONE) {
       imuRequest = IMU_REQ_NONE;
-      if (req == IMU_REQ_RESTART) { running = bnoStart(); fails = 0; autoRestarts = 0; lastNewMs = millis(); }
+      if (req == IMU_REQ_RESTART) { running = bnoStart(); firstFailMs = 0; lastStartMs = lastNewMs = millis(); }
       else if (req == IMU_REQ_SAVE_CAL) { if (running) bnoSaveCalibration(); else imuMsg("ERR IMU not running"); }
       else if (req == IMU_REQ_FORGET_CAL) { imuPrefs.remove("cal"); imuMsg("OK IMU calibration forgotten"); }
       wake = xTaskGetTickCount();
     }
-    if (!running) continue;
-
-    uint8_t d[BNO_DATA_LEN];
-    int64_t t = esp_timer_get_time();
-    if (!bnoRead(BNO_DATA, d, BNO_DATA_LEN)) {
-      if (++fails >= IMU_MAX_FAILS) {
-        imuMsg("ERR IMU stopped answering, resetting it");
+    if (!running) {                            // setup failed: keep retrying (quietly after the first)
+      if (millis() - lastStartMs >= IMU_RETRY_MS) {
+        imuStartQuiet = true;
         running = bnoStart();
-        fails = 0;
+        imuStartQuiet = false;
+        firstFailMs = 0;
+        lastStartMs = lastNewMs = millis();
         wake = xTaskGetTickCount();
       }
       continue;
     }
-    fails = 0;
+
+    uint8_t d[BNO_DATA_LEN];
+    int64_t t = esp_timer_get_time();
+    if (!bnoRead(BNO_DATA, d, BNO_DATA_LEN)) {
+      if (firstFailMs == 0) firstFailMs = millis() | 1;
+      if (millis() - firstFailMs >= IMU_FAIL_RESET_MS) {
+        imuMsg("ERR IMU stopped answering, resetting it");
+        running = bnoStart();
+        firstFailMs = 0;
+        lastStartMs = lastNewMs = millis();
+        wake = xTaskGetTickCount();
+      }
+      continue;
+    }
+    firstFailMs = 0;
     // new fused sample? (quaternion, linear acceleration, gravity)
     if (memcmp(d + D_QUA, prev + D_QUA, D_GRV + 6 - D_QUA) == 0) {
       // Reads work but nothing changes: the chip isn't running its fusion. Say why, and reset it.
@@ -432,12 +954,11 @@ void imuTask(void*) {
         bnoRead(BNO_SYS_STATUS, st, 2);
         bnoRead(BNO_OPR_MODE, &mode, 1);
         char m[96];
-        snprintf(m, sizeof(m), "ERR IMU gives no new data (mode 0x%02X, status %u, error %u)%s", mode, st[0],
-                 st[1], autoRestarts < IMU_MAX_AUTO_RESTARTS ? ", resetting it" : ". Send I to retry");
+        snprintf(m, sizeof(m), "ERR IMU gives no new data (mode 0x%02X, status %u, error %u), resetting it", mode,
+                 st[0], st[1]);
         imuMsg(m);
-        if (autoRestarts < IMU_MAX_AUTO_RESTARTS) { autoRestarts++; running = bnoStart(); }
-        else running = false;
-        lastNewMs = millis();
+        running = bnoStart();
+        lastStartMs = lastNewMs = millis();
         wake = xTaskGetTickCount();
       }
       continue;
@@ -496,8 +1017,7 @@ void pollImu() {
 }
 
 void startImuTask() {
-  pinMode(PIN_IMU_RST, OUTPUT);
-  digitalWrite(PIN_IMU_RST, HIGH);
+  pinMode(PIN_IMU_RST, INPUT);                       // not driven (see PIN_IMU_RST)
   pinMode(PIN_IMU_INT, INPUT);
   imuQueue = xQueueCreate(32, sizeof(ImuSample));
   imuMsgQueue = xQueueCreate(8, 96);
@@ -534,7 +1054,7 @@ class RxCallbacks : public NimBLECharacteristicCallbacks {
       if (ch != '\n') { if (len < CMD_LEN - 1) line[len++] = ch; continue; }
       if (len == 0) continue;
       line[len] = 0;
-      if (line[0] == 'S') bleStopRequested = true;              // STOP skips the queue
+      if (isStopLine(line)) bleStopRequested = true;           // STOP skips the queue (not STATUS)
       else xQueueSend(bleQueue, line, 0);                      // full queue: drop
       len = 0;
     }
@@ -569,107 +1089,282 @@ void setupBluetooth() {
 }
 
 // ---------------------------------------------------------------- Commands (USB and Bluetooth)
+// "12.5" -> 12.5 (the whole text must be the number)
+bool parseNum(const char* t, float& v) {
+  int n = -1;
+  return t && sscanf(t, "%f %n", &v, &n) == 1 && n == (int)strlen(t);
+}
+
+// Inches: "1.25", "1 1/4", "1-1/4", "3/4" (changes t)
+bool parseInches(char* t, float& in) {
+  for (char* p = t; *p; p++) if (*p == '-' || *p == '"') *p = ' ';
+  int len = strlen(t);
+  while (len > 0 && t[len - 1] == ' ') t[--len] = 0;
+  while (*t == ' ') { t++; len--; }
+  if (len <= 0) return false;
+  int n;
+  float w, a, b;
+  n = -1; if (sscanf(t, "%f %f / %f %n", &w, &a, &b, &n) == 3 && n == len && b > 0) { in = w + a / b; return true; }
+  n = -1; if (sscanf(t, "%f / %f %n", &a, &b, &n) == 2 && n == len && b > 0) { in = a / b; return true; }
+  n = -1; if (sscanf(t, "%f %n", &w, &n) == 1 && n == len) { in = w; return true; }
+  return false;
+}
+
+void printStatus() {
+  float len = lengthMm(), mv = hallMv();
+  reply("---- STATUS");
+  replyf("guard %.2f mm (%.3f in)  target %.2f  step %s  %s%s", len, len / 25.4f, targetMm,
+         state == ST_FAULT ? "FAULT" : STEP_NAME[step], homed ? "homed" : "not homed (assumed 1/2\" at power-up)",
+         zeroed ? ", zeroed" : "");
+  replyf("motor %.2f mm  backlash %.2f mm  counts/mm %.1f  counts %ld", motorMm(), gcfg.backlashMm, countsPerMm, counts());
+  replyf("hall mode %s  hall %.0f mV (%.0f%% toward home)  learned: %s home %.0f far %.0f trigger %.0f",
+         gcfg.hallMode ? "ON" : "off", mv, 100 * hallFrac(mv), gcfg.hallCal ? "yes" : "NO", gcfg.hallHome,
+         gcfg.hallFar, gcfg.hallTrig);
+  replyf("trigger length %.2f mm (%s)", gcfg.trigLen, gcfg.trigManual ? "measured" : "estimated");
+  replyf("IMU %s  force %d %d %d", imuOk() ? "ok" : "MISSING", analogRead(PIN_FSR[0]), analogRead(PIN_FSR[1]),
+         analogRead(PIN_FSR[2]));
+  reply("----");
+}
+
+bool isWord(const char* cmd, const char* a, const char* b) {
+  return strcmp(cmd, a) == 0 || (b && strcmp(cmd, b) == 0);
+}
+
 void handleLine(char* line) {
-  char* cmd = strtok(line, " ");
-  if (!cmd) return;
-  char* arg = strtok(NULL, " ");
-  char* arg2 = strtok(NULL, " ");
-  char buf[64];
-  switch (cmd[0]) {
-    case 'P': break;
-    case '?': lastStatusMs = 0; break;
-    case 'H':
-      if (state == ST_FAULT) { reply("ERR reset first"); break; }
-      if (!arg) {                                   // start: drive out a little, then jog
-        testUntil = 0;
-        homed = false;
-        offsetMm = 0;
-        offsetMm = -lengthMm();                     // call this spot 0 while homing
-        targetMm = HOME_BACKOFF_MM;
-        tracking = true;
-        state = ST_HOMING;
-        reply("OK homing: jog with J until the rollers are at their shortest, then H 1");
-      } else if (arg[0] == '1') {                   // confirm: this is the shortest length
-        if (state != ST_HOMING) { reply("ERR start homing with H first"); break; }
-        offsetMm += GUARD_MIN - lengthMm();
-        targetMm = GUARD_MIN;
-        tracking = true;
-        homed = true;
-        state = ST_READY;
-        reply("HOMED");
-        reply("DONE");
-      } else {                                      // H 0: cancel
-        motorOff();
-        if (state == ST_HOMING) state = ST_NOT_HOMED;
-        reply("OK");
-      }
-      break;
-    case 'J':
-      if (state != ST_HOMING) { reply("ERR jog only while homing (H)"); break; }
-      if (arg) {
-        targetMm = lengthMm() + clampf(atof(arg), -JOG_MAX_MM, JOG_MAX_MM);
-        tracking = true;
-      }
-      break;
-    case 'G':
-      if (!homed || state != ST_READY) break;      // silently ignored: may be sent 50x per second
-      if (arg) { targetMm = clampf(atof(arg), GUARD_MIN, GUARD_MAX); tracking = true; }
-      break;
-    case 'D': {
-      if (state == ST_FAULT) { reply("ERR reset first"); break; }
-      if (!arg) { reply("ERR D <power -100..100> <ms up to 500>"); break; }
-      long ms = arg2 ? atol(arg2) : 200;
-      if (ms < 1) ms = 1;
-      if (ms > 500) ms = 500;
-      tracking = false;
-      setMotor(atof(arg));
-      testUntil = millis() + ms;
-      if (testUntil == 0) testUntil = 1;
-      snprintf(buf, sizeof(buf), "OK motor test %.0f%% for %ld ms, counts now %ld", pwmNow, ms, counts());
-      reply(buf);
-      break;
-    }
-    case 'K':
-      if (arg) {
-        float k = atof(arg);
-        if (k < 1) { reply("ERR counts per mm must be at least 1"); break; }
-        float len = lengthMm();
-        countsPerMm = k;
-        offsetMm = len - counts() / countsPerMm;   // keep the current length the same
-        targetMm = len;
-        prefs.putFloat("cpm", countsPerMm);
-      }
-      snprintf(buf, sizeof(buf), "OK counts per mm = %.2f", countsPerMm);
-      reply(buf);
-      break;
-    case 'I':
-      imuRequest = IMU_REQ_RESTART;                 // the IMU task resets it and reports back
-      reply("OK restarting IMU");
-      break;
-    case 'C':
-      imuRequest = (arg && arg[0] == '0') ? IMU_REQ_FORGET_CAL : IMU_REQ_SAVE_CAL;
-      break;
-    case 'V':
-      imuToUsb = arg && arg[0] == '1';
-      reply(imuToUsb ? "OK IM lines on USB" : "OK IM lines off USB");
-      break;
-    case 'S': fault("STOP_CMD"); break;
-    case 'R':
-      if (state != ST_FAULT) { reply("OK"); break; }
-      motorOff();
-      state = homed ? ST_READY : ST_NOT_HOMED;
-      if (homed) { targetMm = lengthMm(); tracking = true; }
-      reply("OK");
-      break;
-    default: reply("ERR unknown");
+  for (char* p = line; *p; p++) *p = toupper((unsigned char)*p);
+  char* cmd = line;
+  while (*cmd == ' ') cmd++;
+  if (!*cmd) return;
+  char* rest = cmd;                                 // everything after the first word
+  while (*rest && *rest != ' ') rest++;
+  if (*rest) { *rest++ = 0; while (*rest == ' ') rest++; }
+  int len = strlen(rest);
+  while (len > 0 && rest[len - 1] == ' ') rest[--len] = 0;
+  char* arg = len ? rest : nullptr;
+  float v;
+
+  // a bare number = length in mm
+  if (isdigit((unsigned char)cmd[0]) || cmd[0] == '.') {
+    if (!arg && parseNum(cmd, v)) setLength(v);
+    else reply("ERR unknown");
+    return;
   }
+  if (isWord(cmd, "P", nullptr)) return;
+  if (isWord(cmd, "S", "STOP")) { fault("STOP_CMD"); return; }
+  if (isWord(cmd, "R", nullptr)) {
+    if (state != ST_FAULT) { reply("OK"); return; }
+    motorOff();
+    state = ST_NOT_HOMED;
+    updateState();
+    targetMm = lengthMm();
+    reply("OK fault cleared (the next length change starts over)");
+    return;
+  }
+  if (isWord(cmd, "?", "STATUS")) { printStatus(); lastStatusMs = 0; return; }
+  if (isWord(cmd, "L", nullptr)) {
+    if (arg && parseNum(arg, v)) setLength(v); else reply("ERR L <mm>, e.g. L 25.4");
+    return;
+  }
+  if (isWord(cmd, "LI", nullptr)) {
+    if (arg && parseInches(arg, v)) setLength(v * 25.4f); else reply("ERR inches: e.g. LI 1 1/4, LI 0.75, LI 3/4");
+    return;
+  }
+  if (isWord(cmd, "G", nullptr)) {                           // re-sent often by programs: act on real changes only
+    if (state == ST_FAULT || manualHoming || !arg || !parseNum(arg, v)) return;
+    if (gcfg.hallMode && !gcfg.hallCal) return;     // setLength would ERR 50 times a second
+    v = clampf(v, GUARD_MIN, GUARD_MAX);
+    if (!homed) return;                             // HOME first (only when asked)
+    v = fmaxf(v, SOFT_MIN_MM);
+    if (fabsf(v - targetMm) >= 0.5f) setLength(v);
+    return;
+  }
+  if (isWord(cmd, "H", "HOME")) {
+    if (state == ST_FAULT) { reply("ERR reset first"); return; }
+    if (!arg) { startHome(); return; }
+    if (arg[0] == 'M') {                            // manual homing: jog with J, then H 1
+      if (busy()) { reply("ERR busy"); return; }
+      manualHoming = true;
+      homed = false;
+      zeroed = false;
+      updateState();
+      reply("OK manual homing: jog with J until the guard is at 1/2\" (the hard stop), then H 1");
+    } else if (arg[0] == '1') {
+      if (!manualHoming) { reply("ERR start manual homing with H M first"); return; }
+      if (busy()) { reply("ERR wait for the jog to finish"); return; }
+      setPosition(GUARD_MIN, GUARD_MIN);
+      targetMm = GUARD_MIN;
+      homed = true;
+      manualHoming = false;
+      updateState();
+      reply("HOMED");
+      reply("DONE");
+    } else {                                        // H 0: cancel
+      motorOff();
+      manualHoming = false;
+      updateState();
+      reply("OK");
+    }
+    return;
+  }
+  if (isWord(cmd, "J", nullptr)) {
+    if (!manualHoming) { reply("ERR jog only while manual homing (H M)"); return; }
+    if (busy()) return;
+    if (arg && parseNum(arg, v)) {
+      float from = lengthMm();
+      planLen = 0;
+      addStage(STEP_MOVING, from + clampf(v, -JOG_MAX_MM, JOG_MAX_MM));
+      startPlan(JOB_JOG);
+    }
+    return;
+  }
+  if (isWord(cmd, "MOVE", nullptr)) {                        // relative, encoder only, no zeroing
+    if (!arg || !parseNum(arg, v)) { reply("ERR MOVE <mm>, e.g. MOVE 5 or MOVE -3"); return; }
+    if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return; }
+    if (busy() || manualHoming) { reply("ERR busy"); return; }
+    if (!homed) { reply("ERR HOME first, so the count starts at 1/2\""); return; }
+    float from = lengthMm(), target = from + v;
+    if (target < SOFT_MIN_MM || target > GUARD_MAX) {
+      replyf("ERR MOVE %.2f would end at %.2f mm, outside %.2f to %.2f. Use HOME for 1/2\"", v, target,
+             SOFT_MIN_MM, GUARD_MAX);
+      return;
+    }
+    jobFrom = from;
+    moveAsked = v;
+    zeroed = false;
+    targetMm = target;
+    planLen = 0;
+    addStage(STEP_MOVING, target);
+    startPlan(JOB_MOVE);
+    return;
+  }
+  if (isWord(cmd, "ZERO", nullptr)) {
+    if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return; }
+    if (busy() || manualHoming) { reply("ERR busy"); return; }
+    if (!gcfg.hallMode || !gcfg.hallCal) { reply("ERR ZERO needs the Hall sensor: HALLMODE 1, then HALLCAL"); return; }
+    planLen = 0;
+    addStage(STEP_ZERO_IN, 0);
+    addStage(STEP_ZERO_OUT, 0);
+    startPlan(JOB_ZERO);
+    return;
+  }
+  if (isWord(cmd, "HALLCAL", nullptr)) {
+    if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return; }
+    if (busy() || manualHoming) { reply("ERR busy"); return; }
+    planLen = 0;
+    addStage(STEP_SCAN_HOME, 0);
+    addStage(STEP_SCAN_OUT, 0);
+    startPlan(JOB_SCAN);
+    return;
+  }
+  if (isWord(cmd, "HALL", nullptr)) {
+    float mv = hallMv();
+    replyf("HALL %.0f mV (%.0f%% toward home)", mv, 100 * hallFrac(mv));
+    return;
+  }
+  if (isWord(cmd, "HALLMODE", nullptr)) {
+    if (arg) {
+      if (busy()) { reply("ERR busy"); return; }
+      gcfg.hallMode = arg[0] == '1';
+      saveGuard();
+    }
+    replyf("OK hall mode %d%s", gcfg.hallMode ? 1 : 0,
+           gcfg.hallMode && !gcfg.hallCal ? " (not learned yet: run HALLCAL)" : "");
+    return;
+  }
+  if (isWord(cmd, "TRIGLEN", nullptr)) {
+    if (arg && strcmp(arg, "AUTO") == 0) {
+      gcfg.trigManual = false;
+      saveGuard();
+      reply("OK trigger length will be estimated at the next HALLCAL");
+    } else if (arg && parseNum(arg, v) && v > GUARD_MIN && v < GUARD_MIN + 10) {
+      bool atTrig = zeroed && !busy() && fabsf(lengthMm() - gcfg.trigLen) < 0.1f;
+      gcfg.trigLen = v;
+      gcfg.trigManual = true;
+      saveGuard();
+      if (atTrig) setPosition(v + gcfg.backlashMm, v);
+      replyf("OK trigger length %.2f mm (saved)", v);
+    } else if (!arg) {
+      replyf("OK trigger length %.2f mm (%s)", gcfg.trigLen, gcfg.trigManual ? "measured" : "estimated");
+    } else reply("ERR TRIGLEN <mm>: the guard length at the trigger, e.g. TRIGLEN 13.6");
+    return;
+  }
+  if (isWord(cmd, "BACKLASH", nullptr)) {
+    if (arg) {
+      if (!parseNum(arg, v) || v < 0 || v > 3) { reply("ERR BACKLASH <mm>, 0..3"); return; }
+      if (busy()) { reply("ERR busy"); return; }
+      float m = motorMm();
+      gcfg.backlashMm = v;
+      saveGuard();
+      guardPos = m - v;                              // as if the nut were pushing out now
+      if (guardPos < GUARD_MIN && homed) guardPos = m;
+    }
+    replyf("OK backlash %.2f mm", gcfg.backlashMm);
+    return;
+  }
+  if (isWord(cmd, "K", "CPM")) {
+    if (arg) {
+      if (!parseNum(arg, v) || v < 1) { reply("ERR counts per mm must be at least 1"); return; }
+      if (busy()) { reply("ERR busy"); return; }
+      float m = motorMm();
+      countsPerMm = v;
+      offsetMm = m - counts() / countsPerMm;        // keep the current length the same
+      prefs.putFloat("cpm4", countsPerMm);
+    }
+    replyf("OK counts per mm = %.2f", countsPerMm);
+    return;
+  }
+  if (isWord(cmd, "D", nullptr)) {
+    if (state == ST_FAULT) { reply("ERR reset first"); return; }
+    if (busy()) { reply("ERR busy"); return; }
+    if (!arg) { reply("ERR D <power -100..100> <ms up to 500>"); return; }
+    float pwr = 0;
+    long ms = 200;
+    if (sscanf(arg, "%f %ld", &pwr, &ms) < 1) { reply("ERR D <power -100..100> <ms up to 500>"); return; }
+    if (ms < 1) ms = 1;
+    if (ms > 500) ms = 500;
+    setMotor(pwr);
+    step = STEP_TEST;
+    testUntil = millis() + ms;
+    if (testUntil == 0) testUntil = 1;
+    updateState();
+    replyf("OK motor test %.0f%% for %ld ms, counts now %ld", pwmNow, ms, counts());
+    return;
+  }
+  if (isWord(cmd, "I", nullptr)) {
+    imuRequest = IMU_REQ_RESTART;                   // the IMU task resets it and reports back
+    reply("OK restarting IMU");
+    return;
+  }
+  if (isWord(cmd, "C", nullptr)) {
+    imuRequest = (arg && arg[0] == '0') ? IMU_REQ_FORGET_CAL : IMU_REQ_SAVE_CAL;
+    return;
+  }
+  if (isWord(cmd, "V", nullptr)) {
+    imuToUsb = arg && arg[0] == '1';
+    reply(imuToUsb ? "OK IM lines on USB" : "OK IM lines off USB");
+    return;
+  }
+  if (isWord(cmd, "STREAM", nullptr)) { reply("OK (always streaming)"); return; }
+  if (isWord(cmd, "HELP", nullptr)) {
+    reply("Length: L <mm> | <mm> | LI 1 1/4 | G <mm> | HOME | ZERO | MOVE <mm> | STOP | R");
+    reply("Manual homing: H M, J <mm>, H 1 (H 0 cancels)");
+    reply("Setup: K/CPM <counts/mm> | BACKLASH <mm> | HALLMODE 0/1 | HALLCAL | TRIGLEN <mm>/AUTO");
+    reply("Motor/IMU: D <pwr> <ms> | I | C | C 0 | V 1/0    Info: STATUS (?) | HALL");
+    return;
+  }
+  reply("ERR unknown");
 }
 
 void pollSerial() {
   while (Serial.available()) {
     char c = Serial.read();
     if (c == '\r') continue;
-    if (c == '\n') { rxBuf[rxLen] = 0; handleLine(rxBuf); rxLen = 0; }
+    if (c == '\n') {
+      rxBuf[rxLen] = 0;
+      if (isStopLine(rxBuf)) fault("STOP_CMD");     // same as the phone: STOP wins
+      else handleLine(rxBuf);
+      rxLen = 0;
+    }
     else if (rxLen < sizeof(rxBuf) - 1) rxBuf[rxLen++] = c;
     else rxLen = 0;
   }
@@ -685,7 +1380,9 @@ void pollBluetooth() {
 }
 
 void sendStatus() {
-  uint16_t flags = (homed ? 1 : 0) | (imuOk() ? 32 : 0) | (bleConnected ? 256 : 0) | (pwmNow != 0 ? 512 : 0);
+  updateState();
+  uint16_t flags = (homed ? 1 : 0) | (imuOk() ? 32 : 0) | (bleConnected ? 256 : 0) | (pwmNow != 0 ? 512 : 0)
+                 | (zeroed ? 1024 : 0);
   char buf[140];
   snprintf(buf, sizeof(buf), "ST %.4f %.4f %.4f %.4f 0.0 %.2f %.2f %u %u",
            qw, qx, qy, qz, lengthMm(), targetMm, state, flags);
@@ -693,9 +1390,13 @@ void sendStatus() {
 }
 
 void sendExtra() {
-  char buf[80];
+  char buf[96];
   snprintf(buf, sizeof(buf), "EX %ld %.0f %d %d %d", counts(), pwmNow,
            analogRead(PIN_FSR[0]), analogRead(PIN_FSR[1]), analogRead(PIN_FSR[2]));
+  reply(buf);
+  snprintf(buf, sizeof(buf), "GS %s %.0f %d %.2f %.1f %d %.2f",
+           state == ST_FAULT ? "FAULT" : (manualHoming ? "MANUAL" : STEP_NAME[step]),
+           hallMv(), zeroed ? 1 : 0, gcfg.trigLen, countsPerMm, gcfg.hallMode ? 1 : 0, gcfg.backlashMm);
   reply(buf);
 }
 
@@ -711,24 +1412,33 @@ void setup() {
   Serial.setTxBufferSize(1024);                      // must come before begin()
   Serial.begin(115200);
   prefs.begin("hairbarbot", false);
-  countsPerMm = prefs.getFloat("cpm", DEFAULT_COUNTS_PER_MM);
+  countsPerMm = prefs.getFloat("cpm4", DEFAULT_COUNTS_PER_MM);   // new key: the old "cpm" was a placeholder
+  guardPrefs.begin("hbguard", false);
+  loadGuard();
 
   ESP32Encoder::useInternalWeakPullResistors = puType::up;
   encoder.attachFullQuad(PIN_ENCA, PIN_ENCB);
   encoder.setFilter(250);                            // ignore glitches shorter than ~3 us
   encoder.clearCount();
 
-  pinMode(PIN_HALL, INPUT);                          // not used yet
+  pinMode(PIN_HALL, INPUT);
   for (uint8_t p : PIN_FSR) pinMode(p, INPUT);
   analogReadResolution(12);
 
+  // The guard is assumed to be at 1/2" at power-up (not "homed" until HOME confirms it).
+  setPosition(GUARD_MIN, GUARD_MIN);
+  targetMm = GUARD_MIN;
+
   startImuTask();                                    // reports "OK IMU started" or an ERR in ~1 s
   setupBluetooth();
-  char buf[64];
-  snprintf(buf, sizeof(buf), "Counts per mm: %.2f%s", countsPerMm,
-           countsPerMm == DEFAULT_COUNTS_PER_MM ? " (placeholder, set with K)" : "");
-  reply(buf);
-  reply("HairBarbot Rev 3 ready - send H to home the rollers");
+  replyf("Counts per mm: %.2f   backlash %.2f mm   hall mode %d%s", countsPerMm, gcfg.backlashMm,
+         gcfg.hallMode ? 1 : 0, gcfg.hallMode && !gcfg.hallCal ? " (not learned: HALLCAL)" : "");
+  if (gcfg.hallMode && gcfg.hallCal) {
+    float mv = hallMv();
+    if (hallFrac(mv) < 0.6f)
+      replyf("ERR Hall reads %.0f mV but home was %.0f mV: the guard isn't at 1/2\"? Send HOME", mv, gcfg.hallHome);
+  }
+  reply("HairBarbot guard ready - send HOME, then L <mm> (HELP for all commands)");
 }
 
 void loop() {

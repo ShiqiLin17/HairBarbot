@@ -88,6 +88,8 @@ final class CutterTrackState {
     var calibrationCanSkip = false
     var calibrationDone = false
 
+    /// Guard length the cutter reports (mm), nil when not connected (drawn at home, 1/2").
+    var guardLengthMm: Double?
     /// Smallest guard-to-scalp distance (meters, + = outside the head), nil without a head or pose.
     var guardDistance: Float?
     /// Force sensors (raw) from the cutter, if connected.
@@ -153,6 +155,7 @@ final class CutterRecorder {
         var cutter: simd_float4x4?      // world
         var cutterInHead: simd_float4x4?
         var guardMm: Float?             // millimeters
+        var guardLengthMm: Double?      // guard length the cutter reported
         var force: Int?
         var contact: Bool
         // IMU fusion
@@ -208,7 +211,7 @@ final class CutterRecorder {
             text += "run,label,t,phone_t,tags,used,ok,rms_px,agree_mm,agree_deg,detect_ms,"
                 + "x_mm,y_mm,z_mm,qx,qy,qz,qw,hx_mm,hy_mm,hz_mm,guard_mm,force,contact,"
                 + "cam_x_mm,cam_y_mm,cam_z_mm,cam_qx,cam_qy,cam_qz,cam_qw,"
-                + "fx_mm,fy_mm,fz_mm,fqx,fqy,fqz,fqw,fhx_mm,fhy_mm,fhz_mm,sigma_mm,source\n"
+                + "fx_mm,fy_mm,fz_mm,fqx,fqy,fqz,fqw,fhx_mm,fhy_mm,fhz_mm,sigma_mm,source,guard_len_mm\n"
         }
         let run = ISO8601DateFormatter().string(from: Date())
         let t0 = rows.first?.time ?? 0
@@ -234,7 +237,7 @@ final class CutterRecorder {
             ]
             cols += xyz(r.cutter) + quat(r.cutter) + xyz(r.cutterInHead)
             cols += [f(r.guardMm.map(Double.init)), r.force.map(String.init) ?? "", r.contact ? "1" : "0"]
-            cols += camT + camQ + xyz(r.fused) + quat(r.fused) + xyz(r.fusedInHead) + [f(r.sigmaMm), r.source]
+            cols += camT + camQ + xyz(r.fused) + quat(r.fused) + xyz(r.fusedInHead) + [f(r.sigmaMm), r.source, f(r.guardLengthMm)]
             text += cols.joined(separator: ",") + "\n"
         }
         Self.append(text, to: url)

@@ -164,6 +164,9 @@ struct CutterTrackView: View {
                     Text("Cutter \(state.source.rawValue)").bold()
                     Text(tagsText).lineLimit(1)
                     Spacer()
+                    if let length = state.guardLengthMm {
+                        Text(String(format: "length %.1f", length)).foregroundStyle(.secondary)
+                    }
                     if let d = state.guardDistance {
                         Text(String(format: "guard %+.1f mm", d * 1000)).bold()
                     }

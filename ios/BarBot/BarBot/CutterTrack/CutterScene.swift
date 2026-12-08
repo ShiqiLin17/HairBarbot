@@ -8,6 +8,8 @@
 //  With IMU fusion: a sphere around the guard as big as the position uncertainty, a 3 s trail of
 //  the guard colored by where the pose came from (green tags, blue tags+IMU, orange IMU only),
 //  and optionally a faint copy of the cutter at the raw tag pose.
+//  The guard (its CAD parts, contact points and the uncertainty sphere) slides out along −Y to
+//  the length the cutter reports (setGuardLength); in the CAD it's at home, 1/2".
 //
 
 import ModelIO
@@ -34,6 +36,11 @@ final class CutterScene {
     private let phoneNode = SCNNode()
     private var phoneWorld = matrix_identity_float4x4
     private var placedView = false
+    /// The parts that slide out with the guard: the CAD "guard" object, the guard points and the
+    /// uncertainty sphere. Moved by setGuardLength.
+    private let guardNode = SCNNode()
+    private var guardOffset = SIMD3<Float>.zero
+    private static let guardNodeName = "guardAssembly"
     /// Uncertainty sphere (radius 1, scaled to σ), at the guard's middle.
     private let sigmaNode = SCNNode()
     /// A faint copy of the cutter at the raw tag pose (made after the cutter is built).
@@ -72,6 +79,8 @@ final class CutterScene {
         key.light?.intensity = 900
         cameraNode.addChildNode(key)   // lights whatever the view looks at
 
+        guardNode.name = Self.guardNodeName
+        cutterContent.addChildNode(guardNode)
         buildCutter()
         buildPhone()
         cutterContent.simdScale = SIMD3(-1, 1, 1)
@@ -80,7 +89,7 @@ final class CutterScene {
         scene.rootNode.addChildNode(phoneNode)
         cutterNode.isHidden = true
 
-        // Raw tag pose: a faint copy (shares the geometry)
+        // Raw tag pose: a faint copy (shares the geometry; its guard is moved by setGuardLength too)
         let rawContent = cutterContent.clone()
         rawNode.addChildNode(rawContent)
         rawNode.opacity = 0.2
@@ -98,23 +107,38 @@ final class CutterScene {
         sigmaNode.geometry = sphere
         sigmaNode.simdPosition = Self.guardCenter
         sigmaNode.isHidden = true
-        cutterContent.addChildNode(sigmaNode)
+        guardNode.addChildNode(sigmaNode)
 
         scene.rootNode.addChildNode(trailNode)
     }
 
     // MARK: Building
 
+    /// A model from the app bundle (cutter.obj or cutter_guard.obj), nil if it's missing.
+    private static func loadModel(_ name: String) -> SCNNode? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "obj") else { return nil }
+        let asset = MDLAsset(url: url)
+        asset.loadTextures()
+        let loaded = SCNScene(mdlAsset: asset)
+        let model = SCNNode()
+        for child in loaded.rootNode.childNodes { model.addChildNode(child) }
+        model.enumerateHierarchy { node, _ in
+            node.geometry?.materials.forEach { $0.lightingModel = .blinn; $0.isDoubleSided = true }
+        }
+        return model
+    }
+
     private func buildCutter() {
-        if let url = Bundle.main.url(forResource: "cutter", withExtension: "obj") {
-            let asset = MDLAsset(url: url)
-            asset.loadTextures()
-            let loaded = SCNScene(mdlAsset: asset)
-            let model = SCNNode()
-            for child in loaded.rootNode.childNodes { model.addChildNode(child) }
-            model.enumerateHierarchy { node, _ in
-                node.geometry?.materials.forEach { $0.lightingModel = .blinn; $0.isDoubleSided = true }
-            }
+        // The guard's parts are a separate file (tools/cutter_model), so they can slide with the length
+        if let guardModel = Self.loadModel("cutter_guard") {
+            guardNode.addChildNode(guardModel)
+        } else {
+            let guardBox = SCNNode(geometry: SCNBox(width: 0.097, height: 0.076, length: 0.061, chamferRadius: 0.003))
+            guardBox.simdPosition = SIMD3(0, -0.045, 0.0064)
+            guardBox.opacity = 0.6
+            guardNode.addChildNode(guardBox)
+        }
+        if let model = Self.loadModel("cutter") {
             cutterContent.addChildNode(model)
         } else {
             // Model file missing: a box the size of the cutter, so the pose is still visible
@@ -150,7 +174,7 @@ final class CutterScene {
             dot.geometry?.firstMaterial?.lightingModel = .constant
             dot.geometry?.firstMaterial?.isDoubleSided = true
             dot.simdPosition = p
-            cutterContent.addChildNode(dot)
+            guardNode.addChildNode(dot)
         }
 
         // Cutter axes: X, Y, Z = magenta, yellow, blue
@@ -217,6 +241,15 @@ final class CutterScene {
         headNode = node
     }
 
+    /// Slides the guard out to this length (mm, as the cutter reports it). Nil = at home (1/2").
+    func setGuardLength(_ mm: Double?) {
+        let offset = CutterGeometry.guardOffset(lengthMm: mm)
+        guard offset != guardOffset else { return }
+        guardOffset = offset
+        guardNode.simdPosition = offset
+        rawNode.childNode(withName: Self.guardNodeName, recursively: true)?.simdPosition = offset
+    }
+
     func setPhone(_ world: simd_float4x4) {
         phoneWorld = world
         phoneNode.simdTransform = world
@@ -244,7 +277,8 @@ final class CutterScene {
             case .stale, .lost:
                 cutterNode.opacity = 0.3
             }
-            let g = cutter * SIMD4(-Self.guardCenter.x, Self.guardCenter.y, Self.guardCenter.z, 1)
+            let c = Self.guardCenter + guardOffset
+            let g = cutter * SIMD4(-c.x, c.y, c.z, 1)
             trail.append((SIMD3(g.x, g.y, g.z), source, time))
         } else {
             cutterNode.isHidden = true

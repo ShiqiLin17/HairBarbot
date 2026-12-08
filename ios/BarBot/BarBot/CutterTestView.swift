@@ -3,19 +3,17 @@
 //  BarBot
 //
 //  The Cutter tab: test the Rev 3 cutter board over Bluetooth.
-//  Connect, watch the live readings, home the rollers (jog, then confirm),
-//  set a length, run short motor tests, calibrate counts per mm, and measure
-//  the link (status lines per second, longest gap, STOP -> FAULT time).
+//  Connect, watch the live readings, run short motor tests, set up the IMU, and
+//  measure the link (status lines per second, longest gap, STOP -> FAULT time).
+//  Guard homing, lengths and the guard tests are in the Guard tab (Guard/GuardView.swift).
 //
 
 import SwiftUI
 
 struct CutterTestView: View {
     @Environment(CutterLink.self) private var link
-    @State private var length = 20.0
     @State private var testPower = 40.0
     @State private var testMs = 200.0
-    @State private var countsPerMm = ""
     @State private var command = ""
 
     var body: some View {
@@ -24,8 +22,6 @@ struct CutterTestView: View {
                 connectionSection
                 if link.phase == .connected {
                     readingsSection
-                    homingSection
-                    lengthSection
                     motorTestSection
                     setupSection
                     linkCheckSection
@@ -98,7 +94,7 @@ struct CutterTestView: View {
             if let s = link.status {
                 row("State", s.stateName, color: s.isFault ? .red : (s.state == 2 ? .green : .primary))
                 if let fault = link.lastFault { row("Last fault", fault, color: .red) }
-                row(s.homed ? "Rollers" : "Moved since power-up",
+                row(s.homed ? "Guard" : "Guard (not homed)",
                     String(format: "%.2f mm → %.2f mm", s.guardMm, s.targetMm))
                 if let e = link.extra {
                     row("Encoder", "\(e.encoderCounts) counts")
@@ -124,61 +120,6 @@ struct CutterTestView: View {
             } else {
                 Text("Waiting for status…").foregroundStyle(.secondary)
             }
-        }
-    }
-
-    // MARK: Homing
-
-    private var homingSection: some View {
-        Section {
-            if state == 1 {
-                Text("Jog until the rollers are at their shortest, then confirm.")
-                    .font(.subheadline)
-                HStack {
-                    jog("In 1", -1)
-                    jog("In 0.1", -0.1)
-                    jog("Out 0.1", 0.1)
-                    jog("Out 1", 1)
-                }
-                Button("This is the shortest (H 1)") { link.send("H 1") }
-                    .bold()
-                Button("Cancel homing (H 0)", role: .cancel) { link.send("H 0") }
-            } else {
-                Button(state == 2 ? "Home again (H)" : "Start homing (H)") { link.send("H") }
-                    .disabled(state == 4)
-            }
-        } header: {
-            Text("Homing")
-        } footer: {
-            Text("Start homing drives the rollers out about 3 mm. Then jog in until they reach the shortest position. That spot becomes 3 mm.")
-        }
-    }
-
-    private func jog(_ title: String, _ mm: Double) -> some View {
-        Button(title) { link.send(String(format: "J %.1f", mm)) }
-            .buttonStyle(.bordered)
-            .frame(maxWidth: .infinity)
-    }
-
-    // MARK: Length
-
-    private var lengthSection: some View {
-        Section {
-            VStack(alignment: .leading) {
-                HStack {
-                    Text("Length")
-                    Spacer()
-                    Text(String(format: "%.1f mm", length)).monospacedDigit()
-                    Button("Send") { link.send(String(format: "G %.1f", length)) }
-                        .buttonStyle(.bordered)
-                        .disabled(state != 2)
-                }
-                Slider(value: $length, in: 3...60, step: 0.5)
-            }
-        } header: {
-            Text("Roller length")
-        } footer: {
-            Text("Only works once homed (state Ready).")
         }
     }
 
@@ -209,7 +150,7 @@ struct CutterTestView: View {
         } header: {
             Text("Motor test")
         } footer: {
-            Text("Runs the motor for at most 0.5 s. + should move the rollers out (longer) and make the encoder count up. If the motor powers but the encoder doesn't move, the board stops with FAULT STALL.")
+            Text("Runs the motor for at most 0.5 s. + should move the guard out (longer) and make the encoder count up. If the motor powers but the encoder doesn't move, the board stops with FAULT STALL.")
         }
     }
 
@@ -217,20 +158,13 @@ struct CutterTestView: View {
 
     private var setupSection: some View {
         Section {
-            HStack {
-                TextField("Counts per mm", text: $countsPerMm)
-                    .keyboardType(.decimalPad)
-                Button("Set (K)") { link.send("K \(countsPerMm)") }
-                    .disabled(Double(countsPerMm) == nil)
-                Button("Show") { link.send("K") }
-            }
             Button("Restart orientation sensor (I)") { link.send("I") }
             Button("Save IMU calibration (C)") { link.send("C") }
             Button("Reset fault (R)") { link.reset() }
         } header: {
             Text("Setup")
         } footer: {
-            Text("Counts per mm: run a motor test, measure how far the rollers moved with calipers, and divide the encoder change by that distance. It's saved on the board.\n\nIMU calibration: hold the cutter still for a few seconds (gyro), then rest it in about 6 different orientations (accel). When both read 3/3, tap Save; the board loads it at every start.")
+            Text("Guard homing, lengths, counts per mm and the Hall sensor are in the Guard tab.\n\nIMU calibration: hold the cutter still for a few seconds (gyro), then rest it in about 6 different orientations (accel). When both read 3/3, tap Save; the board loads it at every start.")
         }
     }
 

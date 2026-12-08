@@ -28,10 +28,15 @@ def walk(l,loc,path):
 roots=Seq(); st.GetFreeShapes(roots)
 for i in range(1,roots.Length()+1): walk(roots.Value(i),TopLoc_Location(),[])
 GROUPS={
- 'yellow':(0.95,0.78,0.10),'black':(0.12,0.12,0.13),'grey':(0.62,0.64,0.67),'white':(0.93,0.93,0.91)}
+ 'yellow':(0.95,0.78,0.10),'black':(0.12,0.12,0.13),'grey':(0.62,0.64,0.67),'white':(0.93,0.93,0.91),
+ 'guard':(0.62,0.64,0.67)}
+# Parts that slide out with the guard. They go to their own file (cutter_guard.obj, next to cutter.obj;
+# ModelIO merges all objects of one OBJ into one mesh) so the app can move them to the measured length. In the CAD the guard is at home (1/2" = 12.7 mm, at the hard stop).
+GUARD_PARTS=('guard_long_with_nut_and_fsr','fsr_pucks','bottom_pad_bar','top_pad_plug')
 def group(n,path):
     if any('esp32_board' in p for p in path+[n]): return None
     if n.startswith(('imu_headers','bno085','fsr_sensors','home_microswitch','m4_nut','n20_with','maker_esp32_board')): return None
+    if any(p.startswith(GUARD_PARTS) for p in path+[n]): return 'guard'
     if n=='flowbee_yellow_body': return 'yellow'
     if n.startswith('flowbee_black_chassis'): return 'black'
     if n.startswith('tag_plate'): return 'white'
@@ -62,22 +67,28 @@ for n,path,s in leaves:
     cnt[g]=cnt.get(g,0)+1
 print(cnt)
 out=open(sys.argv[2],'w'); mtl=open(sys.argv[2].replace('.obj','.mtl'),'w')
-out.write("# HairBarbot cutter, simplified from Complete_Hairbarbot_Cutter_CAD_Assembly.step\n# Units: meters. Cutter frame = CAD assembly origin.\nmtllib cutter.mtl\n")
-vo=0; total=0
+outs={}
+for name in ('main','guard'):
+    o=out if name=='main' else open(sys.argv[2].replace('.obj','_guard.obj'),'w')
+    o.write("# HairBarbot cutter%s, simplified from Complete_Hairbarbot_Cutter_CAD_Assembly.step\n# Units: meters. Cutter frame = CAD assembly origin.%s\nmtllib cutter.mtl\n"
+            % (" guard" if name=='guard' else "", " Guard at home (1/2\" = 12.7 mm)." if name=='guard' else ""))
+    outs[name]=[o,0]
+total=0
 for g,(V,F) in acc.items():
     if not V: continue
     v=np.vstack(V)/1000.0; f=np.vstack(F)
     # weld duplicate vertices so decimation works across face seams
     vr=np.round(v,6); u,inv=np.unique(vr,axis=0,return_inverse=True); f=inv.ravel()[f]
     f=f[(f[:,0]!=f[:,1])&(f[:,1]!=f[:,2])&(f[:,0]!=f[:,2])]
-    target={'yellow':0.85,'black':0.85,'grey':0.85,'white':0.0}[g]
+    target={'yellow':0.85,'black':0.85,'grey':0.85,'white':0.0,'guard':0.85}[g]
     if target>0 and len(f)>2000:
         u2,f2=fast_simplification.simplify(u.astype(np.float32),f.astype(np.int64),target_reduction=target)
     else: u2,f2=u,f
     print(g,len(f),'->',len(f2)); total+=len(f2)
     c=GROUPS[g]; mtl.write(f"newmtl {g}\nKd {c[0]} {c[1]} {c[2]}\nKa 0 0 0\nKs 0.2 0.2 0.2\nNs 30\n\n")
-    out.write(f"o {g}\nusemtl {g}\n")
-    for p in u2: out.write("v %.5f %.5f %.5f\n"%tuple(p))
-    for t in f2: out.write("f %d %d %d\n"%(t[0]+1+vo,t[1]+1+vo,t[2]+1+vo))
-    vo+=len(u2)
+    o,vo=outs['guard' if g=='guard' else 'main']
+    o.write(f"o {g}\nusemtl {g}\n")
+    for p in u2: o.write("v %.5f %.5f %.5f\n"%tuple(p))
+    for t in f2: o.write("f %d %d %d\n"%(t[0]+1+vo,t[1]+1+vo,t[2]+1+vo))
+    outs['guard' if g=='guard' else 'main'][1]=vo+len(u2)
 print('total tris',total)

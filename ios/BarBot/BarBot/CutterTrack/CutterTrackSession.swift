@@ -54,6 +54,8 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
     private var headFilter = OneEuroPoseFilter()
     private var cutterFilter = OneEuroPoseFilter()
     private let fusion = CutterFusionFilter(mount: .uncalibrated)
+    /// The guard's middle with the guard at home (the filter reports the uncertainty there).
+    private let homeGuardInBody = FusionConfig().guardInBody
     private var boardClock = BoardClock()
     private var calibration: CutterIMUCalibration?
     private var tagsOnlyWorld: simd_float4x4?
@@ -190,6 +192,7 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
 
             updateCutter(now: time, cameraToWorld: cameraToWorld)
             updateForce()
+            updateGuardLength()
             updateGuardDistance()
             updateCalibrationText()
             let rawFresh = time - state.rawTagTime < 0.15
@@ -373,6 +376,16 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
         state.contact = top >= settings.forceThreshold
     }
 
+    /// The guard length the cutter reports moves the guard in the scene, its contact points (for
+    /// guard-to-scalp) and the point whose uncertainty the filter reports. Not connected: at home.
+    private func updateGuardLength() {
+        let length: Double? = cutterLink?.phase == .connected ? cutterLink?.status?.guardMm : nil
+        state.guardLengthMm = length
+        scene.setGuardLength(length)
+        let offset = CutterGeometry.guardOffset(lengthMm: length)
+        fusion.config.guardInBody = homeGuardInBody + Vec3(Double(offset.x), Double(offset.y), Double(offset.z))
+    }
+
     /// Smallest distance from the guard's contact points to the head's surface.
     private func updateGuardDistance() {
         guard let head = state.headWorld, let cutter = state.cutterWorld, let headDistance else {
@@ -381,7 +394,7 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
         }
         let cutterToHead = head.inverse * cutter
         // cutterWorld places the cutter mirrored left to right (see CutterFusion/Frames.swift)
-        let points = CutterGeometry.guardPoints.map { p in
+        let points = CutterGeometry.guardPoints(lengthMm: state.guardLengthMm).map { p in
             let h = cutterToHead * SIMD4(-p.x, p.y, p.z, 1)
             return SIMD3(h.x, h.y, h.z)
         }
@@ -457,6 +470,7 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
                                      rmsPx: frame.rmsPx, agreeMm: frame.agreeMm, agreeDeg: frame.agreeDeg,
                                      detectMs: frame.detectMs, cutter: frame.cutterWorld, cutterInHead: inHead,
                                      guardMm: state.guardDistance.map { $0 * 1000 },
+                                     guardLengthMm: state.guardLengthMm,
                                      force: state.forceMax, contact: state.contact,
                                      cameraRotation: frame.cameraRotation, cameraOrigin: frame.cameraOrigin,
                                      fused: fused, fusedInHead: fusedInHead, sigmaMm: sigmaMm,
