@@ -109,6 +109,11 @@ struct CutterTestView: View {
                     let a = s.anglesDegrees
                     row("Yaw / pitch / roll", String(format: "%.0f° / %.0f° / %.0f°", a.yaw, a.pitch, a.roll))
                 }
+                if let m = link.imu {
+                    row("IMU samples", String(format: "%.0f / s", link.imuPerSecond))
+                    row("IMU calibration", "gyro \(m.gyroCalibrated)/3, accel \(m.accelCalibrated)/3, system \(m.systemCalibrated)/3",
+                        color: m.gyroCalibrated == 3 && m.accelCalibrated == 3 ? .green : .orange)
+                }
                 HStack(spacing: 16) {
                     light("Homed", s.homed)
                     light("IMU OK", s.imuOK)
@@ -219,12 +224,13 @@ struct CutterTestView: View {
                     .disabled(Double(countsPerMm) == nil)
                 Button("Show") { link.send("K") }
             }
-            Button("Retry orientation sensor (I)") { link.send("I") }
+            Button("Restart orientation sensor (I)") { link.send("I") }
+            Button("Save IMU calibration (C)") { link.send("C") }
             Button("Reset fault (R)") { link.reset() }
         } header: {
             Text("Setup")
         } footer: {
-            Text("Counts per mm: run a motor test, measure how far the rollers moved with calipers, and divide the encoder change by that distance. It's saved on the board.")
+            Text("Counts per mm: run a motor test, measure how far the rollers moved with calipers, and divide the encoder change by that distance. It's saved on the board.\n\nIMU calibration: hold the cutter still for a few seconds (gyro), then rest it in about 6 different orientations (accel). When both read 3/3, tap Save; the board loads it at every start.")
         }
     }
 

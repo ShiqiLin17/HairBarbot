@@ -6,8 +6,9 @@
 //  The board uses the "Nordic UART Service" layout: we write command lines to RX
 //  and get the board's lines back as notifications on TX. The commands are the same
 //  text lines as over USB (see firmware/hairbarbot_handheld/hairbarbot_handheld.ino):
-//  "H", "J 0.5", "H 1", "G 12", "D 40 200", "K 120", "S", "R", "?". The board sends
-//  "ST ..." 50 times a second and "EX ..." (encoder, motor power, force sensors) 10 times a second.
+//  "H", "J 0.5", "H 1", "G 12", "D 40 200", "K 120", "I", "C", "S", "R", "?". The board sends
+//  "ST ..." 50 times a second, "EX ..." (encoder, motor power, force sensors) 10 times a second,
+//  and "IM ..." (raw IMU samples, ~100 a second) for the Cutter Track fusion.
 //
 
 import CoreBluetooth
@@ -16,7 +17,7 @@ import Observation
 
 /// One "ST ..." line from the board.
 struct CutterStatus {
-    var qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0   // device orientation (BNO055)
+    var qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0   // device orientation (BNO055, IMUPLUS: relative heading)
     var rolledMm = 0.0                           // always 0 on the Rev 3 board
     var guardMm = 0.0                            // where the rollers are now
     var targetMm = 0.0                           // where they're going
@@ -76,6 +77,38 @@ struct CutterExtra {
     }
 }
 
+/// One "IM t_us qw qx qy qz ax ay az lx ly lz gx gy gz cal" line: a raw BNO055 sample
+/// (~100 a second), with the phone time it arrived. Units are the chip's raw integers:
+/// quaternion 16384 = 1, acceleration cm/s², turn rate 16 = 1 °/s.
+struct CutterIMULine {
+    var boardMicros: Int64
+    var q: [Int]           // w, x, y, z
+    var acceleration: [Int]
+    var linear: [Int]      // gravity removed by the chip
+    var gyro: [Int]
+    var calibration: UInt8 // bits 7-6 system, 5-4 gyro, 3-2 accel, 1-0 mag (3 = done)
+    /// `ProcessInfo.systemUptime` when the Bluetooth packet arrived (the ARFrame clock).
+    var arrival: TimeInterval
+
+    init?(line: Substring, arrival: TimeInterval) {
+        let p = line.split(separator: " ")
+        guard p.count == 16, p[0] == "IM", let t = Int64(p[1]) else { return nil }
+        let n = p[2...14].compactMap { Int($0) }
+        guard n.count == 13, let cal = UInt8(p[15]) else { return nil }
+        boardMicros = t
+        q = Array(n[0..<4])
+        acceleration = Array(n[4..<7])
+        linear = Array(n[7..<10])
+        gyro = Array(n[10..<13])
+        calibration = cal
+        self.arrival = arrival
+    }
+
+    var gyroCalibrated: Int { Int(calibration >> 4) & 3 }
+    var accelCalibrated: Int { Int(calibration >> 2) & 3 }
+    var systemCalibrated: Int { Int(calibration >> 6) & 3 }
+}
+
 @Observable
 final class CutterLink: NSObject {
     static let serviceID = CBUUID(string: "6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
@@ -105,6 +138,12 @@ final class CutterLink: NSObject {
     private(set) var log: [String] = []
     private(set) var rssi: Int?
 
+    /// Called for every IM line, on the main thread (~100 a second). Not observed by SwiftUI.
+    @ObservationIgnored var onIMU: ((CutterIMULine) -> Void)?
+    /// The newest IM line, refreshed at most 10 times a second (for screens).
+    private(set) var imu: CutterIMULine?
+    private(set) var imuPerSecond = 0.0
+
     // Link check numbers.
     private(set) var statusPerSecond = 0.0
     private(set) var longestGapMs = 0.0
@@ -123,6 +162,9 @@ final class CutterLink: NSObject {
     private var lastStatusTime: Date?
     private var stopSentAt: Date?
     private var rssiTimer: Timer?
+    @ObservationIgnored private var imuCount = 0
+    @ObservationIgnored private var imuCountStart = Date()
+    @ObservationIgnored private var imuShownAt = Date.distantPast
 
     private static let lastCutterKey = "CutterLink.lastCutter"
 
@@ -191,13 +233,17 @@ final class CutterLink: NSObject {
 
     // MARK: Incoming lines
 
-    private func received(_ data: Data) {
+    private func received(_ data: Data, arrival: TimeInterval) {
         incoming.append(data)
         while let newline = incoming.firstIndex(of: 0x0A) {
             let lineData = incoming[incoming.startIndex..<newline]
             incoming.removeSubrange(incoming.startIndex...newline)
             let line = String(decoding: lineData, as: UTF8.self).trimmingCharacters(in: .whitespaces)
-            if !line.isEmpty { handle(line) }
+            if line.hasPrefix("IM ") {
+                handleIMU(line, arrival: arrival)
+            } else if !line.isEmpty {
+                handle(line)
+            }
         }
         if incoming.count > 512 { incoming.removeAll() }   // garbage without newlines
     }
@@ -219,6 +265,23 @@ final class CutterLink: NSObject {
                 stopToFaultMs = Date().timeIntervalSince(sent) * 1000
                 stopSentAt = nil
             }
+        }
+    }
+
+    private func handleIMU(_ line: String, arrival: TimeInterval) {
+        guard let sample = CutterIMULine(line: Substring(line), arrival: arrival) else { return }
+        onIMU?(sample)
+        imuCount += 1
+        let now = Date()
+        if now.timeIntervalSince(imuShownAt) >= 0.1 {
+            imu = sample
+            imuShownAt = now
+        }
+        let elapsed = now.timeIntervalSince(imuCountStart)
+        if elapsed >= 1 {
+            imuPerSecond = Double(imuCount) / elapsed
+            imuCount = 0
+            imuCountStart = now
         }
     }
 
@@ -260,6 +323,8 @@ final class CutterLink: NSObject {
         rx = nil
         status = nil
         extra = nil
+        imu = nil
+        imuPerSecond = 0
         rssi = nil
         incoming.removeAll()
         statusPerSecond = 0
@@ -378,7 +443,8 @@ extension CutterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
                                 error: Error?) {
         guard characteristic.uuid == Self.txID, let data = characteristic.value else { return }
-        MainActor.assumeIsolated { received(data) }
+        let arrival = ProcessInfo.processInfo.systemUptime
+        MainActor.assumeIsolated { received(data, arrival: arrival) }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {

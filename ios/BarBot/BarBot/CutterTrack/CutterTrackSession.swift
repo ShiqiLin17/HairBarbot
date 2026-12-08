@@ -6,11 +6,19 @@
 //    - places the lined-up head exactly as the Track tab does (Apple's face pose + line-up,
 //      depth "Fix", One Euro smoothing),
 //    - sends the camera picture to CutterTagTracker (up to 30 per second) for the cutter pose,
-//    - fades the cutter after 0.5 s without a tag pose and hides it after 3 s.
-//  No IMU yet: when the tags are out of view, the cutter stays where it was last seen.
+//    - places the cutter.
+//
+//  The cutter, two ways:
+//    - IMU fusion (default, once "Calibrate IMU" is done and the cutter is connected): the tag poses
+//      and the cutter's IMU samples (Bluetooth, ~100/s) go into CutterFusionFilter (the CutterFusion
+//      package). Tags seen: TAGS+IMU. Tags lost: the IMU carries the pose on (IMU), drawn fading as
+//      the filter's uncertainty grows, and hidden past a limit.
+//    - Tags only (fusion off, not calibrated, or no IMU): as before, One Euro smoothing; held at the
+//      last pose and faded after 0.5 s without tags, hidden after 3 s.
 //
 
 import ARKit
+import CutterFusion
 import Foundation
 import simd
 
@@ -21,23 +29,38 @@ struct CutterTrackSettings {
     var swapSides = true
     var decimate: Float = 2
     var forceThreshold = 400
+    /// IMU fusion: hide the cutter when the guard's uncertainty passes this (mm), or after this long
+    /// without tags (s).
+    var hideSigmaMm = 25.0
+    var maxCoast = 3.0
 }
 
 final class CutterTrackSession: NSObject, ARSessionDelegate {
     static let maxTagRate = 30.0          // pictures per second sent for tag detection
-    static let staleAfter = 0.5           // seconds without a tag pose: draw faded
-    static let hideAfter = 3.0            // seconds without a tag pose: hide
+    static let staleAfter = 0.5           // tags only: seconds without a tag pose before drawing faded
+    static let hideAfter = 3.0            // tags only: seconds without a tag pose before hiding
+    static let fusedWithin = 0.15         // fusion: a tag this recent counts as "tags seen"
 
     let state: CutterTrackState
     let scene = CutterScene()
     let arSession = ARSession()
     var settings = CutterTrackSettings()
-    /// The Bluetooth link, for the force sensors (optional).
-    weak var cutterLink: CutterLink?
+    /// The Bluetooth link: force sensors and IMU samples (optional).
+    weak var cutterLink: CutterLink? {
+        didSet { if running { attachIMU() } }
+    }
 
     private let tagTracker = CutterTagTracker()
     private var headFilter = OneEuroPoseFilter()
     private var cutterFilter = OneEuroPoseFilter()
+    private let fusion = CutterFusionFilter(mount: .uncalibrated)
+    private var boardClock = BoardClock()
+    private var calibration: CutterIMUCalibration?
+    private var tagsOnlyWorld: simd_float4x4?
+    private var lastCameraToWorld = matrix_identity_float4x4
+    private var lastReacquireTime = -Double.infinity
+    private var imuCount = 0
+    private var imuCountStart = Date()
     private var headToFace: simd_float4x4?
     private var headKey: String?
     private var depthChecker: DepthChecker?
@@ -62,12 +85,25 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
         configuration.isLightEstimationEnabled = false
         arSession.run(configuration, options: [.resetTracking, .removeExistingAnchors])
         running = true
+        attachIMU()
     }
 
     func stop() {
         arSession.pause()
         running = false
+        cutterLink?.onIMU = nil
         state.recorder = nil
+        calibration = nil
+        state.calibrationText = nil
+    }
+
+    /// The IMU mount calibration to use (from the tab's stored settings).
+    func setMount(_ mount: MountCalibration) {
+        guard mount != fusion.mount else { return }
+        fusion.mount = mount
+        fusion.reset()
+        boardClock.latency = mount.latency
+        state.mount = mount
     }
 
     /// The lined-up head to track and draw (nil = none).
@@ -113,6 +149,7 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
         } ?? []
         MainActor.assumeIsolated {
             lastFrameTime = time
+            lastCameraToWorld = cameraToWorld
             countFrame()
             scene.setPhone(phoneWorld)
 
@@ -135,9 +172,13 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
                 headFilter.reset()
             }
 
-            // Cutter: send a picture for tag detection (the tracker skips it if still busy)
+            // Cutter: send a picture for tag detection (the tracker skips it if still busy). With
+            // the IMU running, its predicted orientation becomes the tag solver's prior.
             if time - lastTagSubmit >= 1 / Self.maxTagRate {
                 lastTagSubmit = time
+                if fusionBlockReason(now: time) == nil, let e = fusion.estimate(at: time), e.sigmaRotationDeg < 5 {
+                    tagTracker.setPrior(e.rotation)
+                }
                 let input = CutterTagInput(picture: picture, intrinsics: intrinsics, cameraToWorld: cameraToWorld,
                                            time: time, tagSize: settings.tagSizeMm / 1000,
                                            rotations: settings.rotations, swapSides: settings.swapSides,
@@ -147,11 +188,15 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
                 }
             }
 
-            updateSource(now: time)
+            updateCutter(now: time, cameraToWorld: cameraToWorld)
             updateForce()
             updateGuardDistance()
+            updateCalibrationText()
+            let rawFresh = time - state.rawTagTime < 0.15
             scene.update(head: state.headWorld, cutter: state.cutterWorld, source: state.source,
-                         seen: Set(state.tagsUsed))
+                         seen: Set(state.tagsUsed), sigma: state.sigmaPosition,
+                         hideSigma: settings.hideSigmaMm / 1000, raw: rawFresh ? state.rawTagWorld : nil,
+                         time: time)
         }
     }
 
@@ -197,6 +242,79 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
         }
     }
 
+    // MARK: IMU
+
+    private func attachIMU() {
+        cutterLink?.onIMU = { [weak self] line in self?.addIMU(line) }
+    }
+
+    private func addIMU(_ line: CutterIMULine) {
+        guard running else { return }
+        let mapped = boardClock.map(boardMicros: line.boardMicros, arrival: line.arrival)
+        let sample = IMUSample(time: mapped.time, rawQ: line.q, rawAcc: line.acceleration, rawLinear: line.linear,
+                               rawGyro: line.gyro, calibration: line.calibration)
+        if fusion.mount.isCalibrated { fusion.addIMU(sample) }
+        calibration?.addIMU(sample, unshiftedTime: mapped.unshifted)
+        state.recorder?.addIMU(CutterRecorder.IMURow(line: line, time: mapped.time))
+        // HUD numbers, once a second (not 100 times)
+        imuCount += 1
+        let elapsed = Date().timeIntervalSince(imuCountStart)
+        if elapsed >= 1 {
+            state.imuPerSecond = Double(imuCount) / elapsed
+            state.imuDropped = boardClock.dropped
+            state.imuCalibration = line.calibration
+            state.imuClockOffsetMs = boardClock.offset.map { $0 * 1000 }
+            state.rejectedTags = fusion.rejectedTags
+            state.fusionRestarts = fusion.restarts
+            imuCount = 0
+            imuCountStart = Date()
+        }
+    }
+
+    /// Why the fused pose can't be shown right now (nil = it can).
+    private func fusionBlockReason(now: TimeInterval) -> String? {
+        guard state.fusionOn else { return "off" }
+        guard fusion.mount.isCalibrated else { return "IMU not calibrated (Settings → Calibrate IMU)" }
+        guard cutterLink?.connectedName != nil else { return "cutter not connected (Cutter tab)" }
+        guard fusion.imuAlive(at: now) else { return "no IMU samples from the cutter" }
+        guard fusion.isRunning else { return "waiting for a first tag pose" }
+        return nil
+    }
+
+    /// Chooses the cutter pose to show: fused, or tags only.
+    private func updateCutter(now: TimeInterval, cameraToWorld: simd_float4x4) {
+        if let reason = fusionBlockReason(now: now) {
+            state.fusionBlocked = reason == "off" ? nil : reason
+            state.sigmaPosition = nil
+            state.sigmaRotationDeg = nil
+            state.sinceTag = nil
+            let age = now - state.lastFixTime
+            state.source = age <= Self.staleAfter ? .tags : age <= Self.hideAfter ? .stale : .lost
+            state.cutterWorld = state.source == .lost ? nil : tagsOnlyWorld
+            return
+        }
+        state.fusionBlocked = nil
+        guard let e = fusion.estimate(at: now) else {
+            state.source = .lost
+            state.cutterWorld = nil
+            return
+        }
+        state.sigmaPosition = e.sigmaPosition
+        state.sigmaRotationDeg = e.sigmaRotationDeg
+        state.sinceTag = e.sinceTag
+        if e.sinceTag <= Self.fusedWithin {
+            state.source = .fused
+        } else if e.sigmaPosition * 1000 <= settings.hideSigmaMm && e.sinceTag <= settings.maxCoast {
+            state.source = .imu
+        } else {
+            state.source = .lost
+        }
+        state.cutterWorld = state.source == .lost ? nil
+            : cameraToWorld * Frames.arkitCutterToCamera(rotation: e.rotation, origin: e.origin)
+    }
+
+    // MARK: Tags
+
     private func applyTags(_ frame: CutterTagFrame) {
         guard running else { return }
         state.tagsSeen = frame.tags.map(\.id).sorted()
@@ -211,13 +329,27 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
             state.ambiguous = frame.ambiguous
             state.agreeMm = frame.agreeMm
             state.agreeDeg = frame.agreeDeg
-            // After a long gap, start the smoothing over (so it doesn't slide in from the old pose)
+            state.rawTagWorld = world
+            state.rawTagTime = frame.time
+            // Tags only: after a long gap, start the smoothing over (so it doesn't slide in from the old pose)
             if frame.time - state.lastFixTime > Self.hideAfter { cutterFilter.reset() }
             let smoothed = cutterFilter.update(world, time: frame.time)
-            state.cutterWorld = state.smoothOn ? smoothed : world
+            tagsOnlyWorld = state.smoothOn ? smoothed : world
             state.lastFixTime = frame.time
         } else if frame.time - state.lastFixTime > Self.hideAfter {
             tagTracker.resetPrior()
+        }
+        if let rotation = frame.cameraRotation, let origin = frame.cameraOrigin {
+            let measurement = TagMeasurement(time: frame.time, rotation: rotation, origin: origin,
+                                             tagsUsed: frame.tags.filter(\.used).count, rmsPx: frame.rmsPx,
+                                             ambiguous: frame.ambiguous)
+            if fusion.mount.isCalibrated { fusion.addTag(measurement) }
+            calibration?.addTag(rotation: rotation, time: frame.time, clean: frame.rmsPx < 1.5 && !frame.ambiguous)
+        }
+        if let r = fusion.lastReacquire, r.time != lastReacquireTime {
+            lastReacquireTime = r.time
+            state.reacquire = r
+            state.recorder?.addReacquire(r)
         }
         let elapsed = Date().timeIntervalSince(state.detectCountStart)
         if elapsed >= 1 {
@@ -228,12 +360,6 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
             state.detectCountStart = Date()
         }
         record(frame)
-    }
-
-    private func updateSource(now: TimeInterval) {
-        let age = now - state.lastFixTime
-        state.source = age <= Self.staleAfter ? .tags : age <= Self.hideAfter ? .stale : .lost
-        if state.source == .lost { state.cutterWorld = nil }
     }
 
     private func updateForce() {
@@ -254,12 +380,46 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
             return
         }
         let cutterToHead = head.inverse * cutter
-        // cutterWorld places the cutter mirrored left to right (see CutterTagTracker)
+        // cutterWorld places the cutter mirrored left to right (see CutterFusion/Frames.swift)
         let points = CutterGeometry.guardPoints.map { p in
             let h = cutterToHead * SIMD4(-p.x, p.y, p.z, 1)
             return SIMD3(h.x, h.y, h.z)
         }
         state.guardDistance = headDistance.distances(points).compactMap { $0 }.min()
+    }
+
+    // MARK: Calibrate IMU
+
+    func startIMUCalibration() {
+        calibration = CutterIMUCalibration(latency: boardClock.latency)
+        state.calibrationDone = false
+        updateCalibrationText()
+    }
+
+    func cancelIMUCalibration() {
+        calibration = nil
+        state.calibrationText = nil
+        state.calibrationHint = nil
+    }
+
+    func skipCalibrationTwist() {
+        calibration?.skipTwist()
+        updateCalibrationText()
+    }
+
+    /// The finished calibration (nil if it isn't finished). Ends the calibration.
+    func takeCalibrationResult() -> MountCalibration? {
+        defer { cancelIMUCalibration() }
+        guard case .finished = calibration?.phase else { return nil }
+        return calibration?.result
+    }
+
+    private func updateCalibrationText() {
+        guard let calibration else { return }
+        state.calibrationText = calibration.instruction
+        state.calibrationHint = calibration.hint
+        state.calibrationCanSkip = calibration.phase == .twist
+        if case .finished = calibration.phase { state.calibrationDone = true }
     }
 
     // MARK: Test recording
@@ -285,12 +445,22 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
             guard let head = state.headWorld, let cutter = frame.cutterWorld else { return nil }
             return head.inverse * cutter
         }()
+        var fused: simd_float4x4?
+        var sigmaMm: Double?
+        if fusionBlockReason(now: frame.time) == nil, let e = fusion.estimate(at: frame.time) {
+            fused = lastCameraToWorld * Frames.arkitCutterToCamera(rotation: e.rotation, origin: e.origin)
+            sigmaMm = e.sigmaPosition * 1000
+        }
+        let fusedInHead = fused.flatMap { f in state.headWorld.map { $0.inverse * f } }
         let row = CutterRecorder.Row(time: frame.time, tags: frame.tags.count,
                                      used: frame.tags.filter(\.used).count, ok: frame.cutterWorld != nil,
                                      rmsPx: frame.rmsPx, agreeMm: frame.agreeMm, agreeDeg: frame.agreeDeg,
                                      detectMs: frame.detectMs, cutter: frame.cutterWorld, cutterInHead: inHead,
                                      guardMm: state.guardDistance.map { $0 * 1000 },
-                                     force: state.forceMax, contact: state.contact)
+                                     force: state.forceMax, contact: state.contact,
+                                     cameraRotation: frame.cameraRotation, cameraOrigin: frame.cameraOrigin,
+                                     fused: fused, fusedInHead: fusedInHead, sigmaMm: sigmaMm,
+                                     source: state.source.rawValue)
         state.recordProgress = recorder.add(row)
         if state.recordProgress >= 1 {
             let summary = recorder.finish()

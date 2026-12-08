@@ -134,7 +134,8 @@ as phone AR scans are (`--up z` otherwise).
 
 ### Current board: Rev 3 (Maker-ESP32)
 
-The firmware in `firmware/hairbarbot_handheld` is for this board (schematic "BarBot Cutter Electronics", Rev 3).
+The firmware in `firmware/hairbarbot_handheld` is for this board (schematic "BarBot Cutter Electronics", Rev 3;
+Rev 4 of the schematic changed the IMU to a BNO055 on I²C).
 It has **no E-stop, trigger, clipper relay, vacuum relay or rolled-distance encoder**. The firmware only sets
 the roller length and reads the sensors.
 
@@ -142,8 +143,8 @@ the roller length and reads the sensors.
 |-----------|-------------|
 | 13 / 27 | roller motor (DC with encoder), motor channel **M0** (DIP switch on "Motor") |
 | 26 / 25 | motor encoder A / B |
-| 18 / 19 / 23 / 5 | BNO08x orientation sensor, SPI: SCK / MISO / MOSI / CS (PS0 + PS1 high) |
-| 14 / 33 | BNO08x INT / RST |
+| 21 / 22 | BNO055 orientation sensor, I²C: SDA / SCL (address 0x28: ADR, PS0 and PS1 to GND) |
+| 33 / 14 | BNO055 RST / INT (INT unused: it only signals motion events) |
 | 36 / 39 / 34 | force sensors FSR1 / FSR2 / FSR3 (analog, raw 0–4095) |
 | 35 | A1104 Hall sensor (not connected yet; may be used for homing later) |
 | 4 / 2 | motor channel M1: unused, held off |
@@ -172,8 +173,9 @@ The table and notes below are for the earlier stepper version, whose firmware is
 - **IMU mounting:** mount the BNO055 so its Z axis points from the device toward the scalp. Otherwise change `CLIP_AXIS` in `pc/config.py`.
 - **Roller encoder:** glue the diametric magnet on the end of one roller axle, AS5600 chip 1–2 mm from it, centered. Set `ROLLER_DIAMETER` in the firmware.
 
-Libraries for the Rev 3 firmware (Arduino Library Manager): **NimBLE-Arduino** (2.x), **ESP32Encoder**, **Adafruit BNO08x**
-(+ Adafruit BusIO, Adafruit Unified Sensor). The older stepper firmware and `firmware/bench_test` use **AccelStepper** and **Adafruit BNO055**.
+Libraries for the Rev 3 firmware (Arduino Library Manager): **NimBLE-Arduino** (2.x), **ESP32Encoder**. The BNO055
+is driven through its registers, so it needs no library. The older stepper firmware and `firmware/bench_test` use
+**AccelStepper** and **Adafruit BNO055**.
 Board: **ESP32 Dev Module** (install "esp32 by Espressif" in Boards Manager). From the terminal with `arduino-cli`:
 ```bash
 cd firmware/hairbarbot_handheld

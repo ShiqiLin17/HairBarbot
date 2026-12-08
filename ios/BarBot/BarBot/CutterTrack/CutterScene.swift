@@ -5,6 +5,9 @@
 //  The 3D scene of the Cutter Track tab: the lined-up head, the cutter (simplified from the
 //  CAD, with its tags and guard points), and a small phone showing where the camera is.
 //  No camera picture. Drag to orbit, pinch to zoom; the view buttons jump to set views.
+//  With IMU fusion: a sphere around the guard as big as the position uncertainty, a 3 s trail of
+//  the guard colored by where the pose came from (green tags, blue tags+IMU, orange IMU only),
+//  and optionally a faint copy of the cutter at the raw tag pose.
 //
 
 import ModelIO
@@ -31,6 +34,18 @@ final class CutterScene {
     private let phoneNode = SCNNode()
     private var phoneWorld = matrix_identity_float4x4
     private var placedView = false
+    /// Uncertainty sphere (radius 1, scaled to σ), at the guard's middle.
+    private let sigmaNode = SCNNode()
+    /// A faint copy of the cutter at the raw tag pose (made after the cutter is built).
+    private var rawNode = SCNNode()
+    /// Show the raw tag pose next to the fused one.
+    var showRaw = false
+    private let trailNode = SCNNode()
+    private var trail: [(point: SIMD3<Float>, source: CutterSource, time: TimeInterval)] = []
+    static let trailSeconds = 3.0
+    /// The guard's middle in the cutter frame.
+    private static let guardCenter: SIMD3<Float> = CutterGeometry.guardPoints.reduce(.zero, +)
+        / Float(CutterGeometry.guardPoints.count)
 
     private static let tagSeen = UIColor(red: 0.2, green: 0.8, blue: 0.3, alpha: 1)
     private static let tagUnseen = UIColor(white: 0.08, alpha: 1)
@@ -64,6 +79,28 @@ final class CutterScene {
         scene.rootNode.addChildNode(cutterNode)
         scene.rootNode.addChildNode(phoneNode)
         cutterNode.isHidden = true
+
+        // Raw tag pose: a faint copy (shares the geometry)
+        let rawContent = cutterContent.clone()
+        rawNode.addChildNode(rawContent)
+        rawNode.opacity = 0.2
+        rawNode.isHidden = true
+        scene.rootNode.addChildNode(rawNode)
+
+        // Uncertainty sphere
+        let sphere = SCNSphere(radius: 1)
+        sphere.segmentCount = 24
+        sphere.firstMaterial?.diffuse.contents = UIColor(red: 0.35, green: 0.75, blue: 1, alpha: 1)
+        sphere.firstMaterial?.lightingModel = .constant
+        sphere.firstMaterial?.transparency = 0.18
+        sphere.firstMaterial?.writesToDepthBuffer = false
+        sphere.firstMaterial?.isDoubleSided = true
+        sigmaNode.geometry = sphere
+        sigmaNode.simdPosition = Self.guardCenter
+        sigmaNode.isHidden = true
+        cutterContent.addChildNode(sigmaNode)
+
+        scene.rootNode.addChildNode(trailNode)
     }
 
     // MARK: Building
@@ -185,7 +222,10 @@ final class CutterScene {
         phoneNode.simdTransform = world
     }
 
-    func update(head: simd_float4x4?, cutter: simd_float4x4?, source: CutterSource, seen: Set<Int>) {
+    /// `sigma` = guard position uncertainty (m, nil without fusion); the cutter fades as it nears
+    /// `hideSigma`. `raw` = the newest raw tag pose (drawn faintly if `showRaw`).
+    func update(head: simd_float4x4?, cutter: simd_float4x4?, source: CutterSource, seen: Set<Int>,
+                sigma: Double?, hideSigma: Double, raw: simd_float4x4?, time: TimeInterval) {
         if let head {
             headNode?.simdTransform = head
             headNode?.isHidden = false
@@ -195,18 +235,93 @@ final class CutterScene {
         if let cutter, source != .lost {
             cutterNode.simdTransform = cutter
             cutterNode.isHidden = false
-            cutterNode.opacity = source == .tags ? 1 : 0.3
+            switch source {
+            case .tags, .fused:
+                cutterNode.opacity = 1
+            case .imu:
+                let fraction = min(1, (sigma ?? hideSigma) / max(hideSigma, 1e-4))
+                cutterNode.opacity = CGFloat(max(0.3, 1 - 0.7 * fraction))
+            case .stale, .lost:
+                cutterNode.opacity = 0.3
+            }
+            let g = cutter * SIMD4(-Self.guardCenter.x, Self.guardCenter.y, Self.guardCenter.z, 1)
+            trail.append((SIMD3(g.x, g.y, g.z), source, time))
         } else {
             cutterNode.isHidden = true
         }
+        if let sigma, source != .lost {
+            sigmaNode.isHidden = false
+            sigmaNode.simdScale = SIMD3(repeating: Float(max(sigma, 0.0005)))
+        } else {
+            sigmaNode.isHidden = true
+        }
+        if showRaw, let raw, source == .fused || source == .imu {
+            rawNode.simdTransform = raw
+            rawNode.isHidden = false
+        } else {
+            rawNode.isHidden = true
+        }
+        updateTrail(now: time)
         for (id, node) in tagNodes {
-            let color = seen.contains(id) && source == .tags ? Self.tagSeen : Self.tagUnseen
+            let color = seen.contains(id) && source.hasTags ? Self.tagSeen : Self.tagUnseen
             node.childNodes.first?.geometry?.firstMaterial?.diffuse.contents = color
         }
         // First time something is tracked: start from the side view
         if !placedView, head != nil || cutter != nil {
             placedView = true
             show(.side, head: head, cutter: cutter)
+        }
+    }
+
+    /// Draws the guard's path over the last few seconds as line segments, colored by source.
+    private func updateTrail(now: TimeInterval) {
+        trail.removeAll { now - $0.time > Self.trailSeconds }
+        guard trail.count >= 2 else {
+            trailNode.geometry = nil
+            return
+        }
+        var vertices: [SCNVector3] = []
+        var colors: [SIMD4<Float>] = []
+        var indices: [Int32] = []
+        for (k, p) in trail.enumerated() {
+            vertices.append(SCNVector3(p.point.x, p.point.y, p.point.z))
+            let age = Float((now - p.time) / Self.trailSeconds)
+            colors.append(Self.trailColor(p.source) * SIMD4(1, 1, 1, 1 - 0.8 * age))
+            if k > 0, p.time - trail[k - 1].time < 0.2 {
+                indices += [Int32(k - 1), Int32(k)]
+            }
+        }
+        guard !indices.isEmpty else {
+            trailNode.geometry = nil
+            return
+        }
+        let colorData = colors.withUnsafeBufferPointer { Data(buffer: $0) }
+        let colorSource = SCNGeometrySource(data: colorData, semantic: .color, vectorCount: colors.count,
+                                            usesFloatComponents: true, componentsPerVector: 4,
+                                            bytesPerComponent: MemoryLayout<Float>.size, dataOffset: 0,
+                                            dataStride: MemoryLayout<SIMD4<Float>>.stride)
+        let element = SCNGeometryElement(indices: indices, primitiveType: .line)
+        let geometry = SCNGeometry(sources: [SCNGeometrySource(vertices: vertices), colorSource], elements: [element])
+        let material = SCNMaterial()
+        material.lightingModel = .constant
+        material.diffuse.contents = UIColor.white
+        material.isDoubleSided = true
+        geometry.materials = [material]
+        trailNode.geometry = geometry
+    }
+
+    func clearTrail() {
+        trail.removeAll()
+        trailNode.geometry = nil
+    }
+
+    /// Trail colors: green = tags only, blue = tags + IMU, orange = IMU only (no red: it's for safety).
+    private static func trailColor(_ source: CutterSource) -> SIMD4<Float> {
+        switch source {
+        case .tags: SIMD4(0.2, 0.85, 0.35, 1)
+        case .fused: SIMD4(0.3, 0.7, 1.0, 1)
+        case .imu: SIMD4(1.0, 0.65, 0.1, 1)
+        case .stale, .lost: SIMD4(0.6, 0.6, 0.6, 1)
         }
     }
 

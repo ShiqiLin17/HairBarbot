@@ -7,14 +7,20 @@
 
 import Foundation
 import Observation
+import CutterFusion
 import simd
 import StandardCyborgFusion
 
 /// Where the cutter pose on screen comes from right now.
 enum CutterSource: String {
-    case tags = "TAGS"          // a tag pose in the last 0.5 s
-    case stale = "STALE"        // no tag for 0.5–3 s: held at the last pose, drawn faded
-    case lost = "LOST"          // no tag for 3 s: hidden
+    case tags = "TAGS"          // tags only (IMU fusion off or no IMU): a tag pose in the last 0.5 s
+    case fused = "TAGS+IMU"     // IMU fusion, tags seen in the last 0.15 s
+    case imu = "IMU"            // IMU fusion coasting without tags, drawn fading as uncertainty grows
+    case stale = "STALE"        // tags only: no tag for 0.5–3 s, held at the last pose, drawn faded
+    case lost = "LOST"          // hidden (no tags for too long, or too uncertain)
+
+    /// Tags are being seen right now.
+    var hasTags: Bool { self == .tags || self == .fused }
 }
 
 @Observable
@@ -55,6 +61,32 @@ final class CutterTrackState {
     var poseCount = 0
     var detectCountStart = Date()
     var imageSize: SIMD2<Int> = .zero
+    /// The newest raw tag pose (world), for the faint "raw tags" ghost.
+    var rawTagWorld: simd_float4x4?
+    var rawTagTime: TimeInterval = -.infinity
+
+    // IMU fusion
+    var fusionOn = true
+    var imuPerSecond = 0.0
+    var imuDropped = 0
+    var imuCalibration: UInt8?         // the chip's own calibration status byte
+    var imuClockOffsetMs: Double?
+    var mount: MountCalibration = .uncalibrated
+    /// Guard position uncertainty (m) and orientation uncertainty (°) of the shown pose.
+    var sigmaPosition: Double?
+    var sigmaRotationDeg: Double?
+    var sinceTag: Double?
+    /// The latest jump when tags came back after ≥ 0.25 s without (= error while coasting).
+    var reacquire: TagInnovation?
+    var rejectedTags = 0
+    var fusionRestarts = 0
+    /// Why fusion isn't running (nil = running or off).
+    var fusionBlocked: String?
+    /// Calibrate IMU in progress (nil = not running): instruction, hint, finished/failed.
+    var calibrationText: String?
+    var calibrationHint: String?
+    var calibrationCanSkip = false
+    var calibrationDone = false
 
     /// Smallest guard-to-scalp distance (meters, + = outside the head), nil without a head or pose.
     var guardDistance: Float?
@@ -100,8 +132,15 @@ nonisolated final class HeadDistance: @unchecked Sendable {
     }
 }
 
-/// Records 10 seconds of cutter tracking, appends it to TrackLogs/cutter-log.csv, and sums it up.
+/// Records 10 seconds of cutter tracking, appends it to TrackLogs/cutter-log-v2.csv (one row per
+/// tag picture: raw tag pose, fused pose) and TrackLogs/cutter-imu.csv (every IMU sample), and sums
+/// it up. The two files share the run id, so a session can be replayed through CutterFusion.
 final class CutterRecorder {
+    struct IMURow {
+        var line: CutterIMULine
+        var time: Double            // mapped phone time (the filter's)
+    }
+
     struct Row {
         var time: TimeInterval
         var tags: Int
@@ -116,11 +155,21 @@ final class CutterRecorder {
         var guardMm: Float?             // millimeters
         var force: Int?
         var contact: Bool
+        // IMU fusion
+        var cameraRotation: simd_double3x3?   // raw tag pose, real camera frame (for replay)
+        var cameraOrigin: SIMD3<Double>?
+        var fused: simd_float4x4?             // fused pose (world) at this picture's time
+        var fusedInHead: simd_float4x4?
+        var sigmaMm: Double?
+        var source: String
     }
 
     let label: String
     let duration: TimeInterval = 10
     private(set) var rows: [Row] = []
+    private(set) var imuRows: [IMURow] = []
+    /// Tag re-acquisitions after a gap (innovation = coasting error).
+    private(set) var reacquires: [TagInnovation] = []
     private var start: TimeInterval?
 
     init(label: String) { self.label = label }
@@ -132,9 +181,22 @@ final class CutterRecorder {
         return min(1, (row.time - (start ?? row.time)) / duration)
     }
 
-    static var logURL: URL {
-        URL.documentsDirectory.appending(path: "TrackLogs", directoryHint: .isDirectory)
-            .appending(path: "cutter-log.csv")
+    func addIMU(_ row: IMURow) { if start != nil { imuRows.append(row) } }
+
+    func addReacquire(_ r: TagInnovation) { if start != nil { reacquires.append(r) } }
+
+    static var folder: URL { URL.documentsDirectory.appending(path: "TrackLogs", directoryHint: .isDirectory) }
+    static var logURL: URL { folder.appending(path: "cutter-log-v2.csv") }
+    static var imuURL: URL { folder.appending(path: "cutter-imu.csv") }
+
+    private static func append(_ text: String, to url: URL) {
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(Data(text.utf8))
+            try? handle.close()
+        } else {
+            try? Data(text.utf8).write(to: url)
+        }
     }
 
     /// Writes the rows and returns a plain-text summary.
@@ -143,32 +205,53 @@ final class CutterRecorder {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var text = ""
         if !FileManager.default.fileExists(atPath: url.path) {
-            text += "run,label,t,tags,used,ok,rms_px,agree_mm,agree_deg,detect_ms,"
-                + "x_mm,y_mm,z_mm,qx,qy,qz,qw,hx_mm,hy_mm,hz_mm,guard_mm,force,contact\n"
+            text += "run,label,t,phone_t,tags,used,ok,rms_px,agree_mm,agree_deg,detect_ms,"
+                + "x_mm,y_mm,z_mm,qx,qy,qz,qw,hx_mm,hy_mm,hz_mm,guard_mm,force,contact,"
+                + "cam_x_mm,cam_y_mm,cam_z_mm,cam_qx,cam_qy,cam_qz,cam_qw,"
+                + "fx_mm,fy_mm,fz_mm,fqx,fqy,fqz,fqw,fhx_mm,fhy_mm,fhz_mm,sigma_mm,source\n"
         }
         let run = ISO8601DateFormatter().string(from: Date())
         let t0 = rows.first?.time ?? 0
         func f(_ v: Double?) -> String { v.map { String(format: "%.3f", $0) } ?? "" }
+        func xyz(_ m: simd_float4x4?) -> [String] {
+            guard let m else { return ["", "", ""] }
+            return [m.columns.3.x, m.columns.3.y, m.columns.3.z].map { f(Double($0) * 1000) }
+        }
+        func quat(_ m: simd_float4x4?) -> [String] {
+            guard let m else { return ["", "", "", ""] }
+            let q = simd_quatf(Self.rotation(m)).vector
+            return [q.x, q.y, q.z, q.w].map { f(Double($0)) }
+        }
         for r in rows {
-            let p = r.cutter.map { SIMD3($0.columns.3.x, $0.columns.3.y, $0.columns.3.z) * 1000 }
-            let q = r.cutter.map { simd_quatf(Self.rotation($0)).vector }
-            let h = r.cutterInHead.map { SIMD3($0.columns.3.x, $0.columns.3.y, $0.columns.3.z) * 1000 }
-            let cols: [String] = [
-                run, label, f(r.time - t0), "\(r.tags)", "\(r.used)", r.ok ? "1" : "0", f(r.rmsPx),
-                f(r.agreeMm), f(r.agreeDeg), f(r.detectMs),
-                f(p.map { Double($0.x) }), f(p.map { Double($0.y) }), f(p.map { Double($0.z) }),
-                f(q.map { Double($0.x) }), f(q.map { Double($0.y) }), f(q.map { Double($0.z) }), f(q.map { Double($0.w) }),
-                f(h.map { Double($0.x) }), f(h.map { Double($0.y) }), f(h.map { Double($0.z) }),
-                f(r.guardMm.map(Double.init)), r.force.map(String.init) ?? "", r.contact ? "1" : "0",
+            let camT = r.cameraOrigin.map { [$0.x, $0.y, $0.z].map { f($0 * 1000) } } ?? ["", "", ""]
+            let camQ = r.cameraRotation.map { m -> [String] in
+                let q = simd_quatd(m).vector
+                return [q.x, q.y, q.z, q.w].map { String(format: "%.6f", $0) }
+            } ?? ["", "", "", ""]
+            var cols: [String] = [
+                run, label, f(r.time - t0), String(format: "%.4f", r.time), "\(r.tags)", "\(r.used)", r.ok ? "1" : "0",
+                f(r.rmsPx), f(r.agreeMm), f(r.agreeDeg), f(r.detectMs),
             ]
+            cols += xyz(r.cutter) + quat(r.cutter) + xyz(r.cutterInHead)
+            cols += [f(r.guardMm.map(Double.init)), r.force.map(String.init) ?? "", r.contact ? "1" : "0"]
+            cols += camT + camQ + xyz(r.fused) + quat(r.fused) + xyz(r.fusedInHead) + [f(r.sigmaMm), r.source]
             text += cols.joined(separator: ",") + "\n"
         }
-        if let handle = try? FileHandle(forWritingTo: url) {
-            handle.seekToEndOfFile()
-            handle.write(Data(text.utf8))
-            try? handle.close()
-        } else {
-            try? Data(text.utf8).write(to: url)
+        Self.append(text, to: url)
+
+        // Every IMU sample in the recording, raw (BNO055 units) + the phone times
+        if !imuRows.isEmpty {
+            var imuText = ""
+            if !FileManager.default.fileExists(atPath: Self.imuURL.path) {
+                imuText += "run,phone_t,arrival_t,board_us,qw,qx,qy,qz,ax,ay,az,lx,ly,lz,gx,gy,gz,cal\n"
+            }
+            for row in imuRows {
+                let l = row.line
+                let ints = (l.q + l.acceleration + l.linear + l.gyro).map(String.init)
+                imuText += ([run, String(format: "%.4f", row.time), String(format: "%.4f", l.arrival), "\(l.boardMicros)"]
+                            + ints + ["\(l.calibration)"]).joined(separator: ",") + "\n"
+            }
+            Self.append(imuText, to: Self.imuURL)
         }
         return summary()
     }
@@ -222,7 +305,27 @@ final class CutterRecorder {
                                     all[all.count / 2]))
             }
         }
-        lines.append("Saved to TrackLogs/cutter-log.csv.")
+        // IMU fusion
+        let fusedPoses = rows.compactMap { $0.fusedInHead ?? $0.fused }
+        if fusedPoses.count >= 5, !imuRows.isEmpty {
+            let positions = fusedPoses.map { SIMD3($0.columns.3.x, $0.columns.3.y, $0.columns.3.z) }
+            let mean = positions.reduce(.zero, +) / Float(positions.count)
+            let sd = sqrt(positions.map { simd_length_squared($0 - mean) }.reduce(0, +) / Float(positions.count))
+            let q0 = simd_quatf(Self.rotation(fusedPoses[0]))
+            let angles = fusedPoses.map { (q0.inverse * simd_quatf(Self.rotation($0))).angle * 180 / .pi }
+            let meanAngle = angles.reduce(0, +) / Float(angles.count)
+            let sdAngle = sqrt(angles.map { ($0 - meanAngle) * ($0 - meanAngle) }.reduce(0, +) / Float(angles.count))
+            lines.append(String(format: "Fused (IMU) spread: position %.2f mm rms, angle %.2f° rms. %d IMU samples.",
+                                sd * 1000, sdAngle, imuRows.count))
+        }
+        if !reacquires.isEmpty {
+            let mm = reacquires.map(\.positionMm).sorted(), deg = reacquires.map(\.rotationDeg).sorted()
+            let gaps = reacquires.map(\.gap).sorted()
+            lines.append(String(format: "Tags back after a gap %d times (gap median %.2f s): jump median %.1f mm / %.1f°, worst %.1f mm / %.1f°.",
+                                reacquires.count, gaps[gaps.count / 2], mm[mm.count / 2], deg[deg.count / 2],
+                                mm.last!, deg.last!))
+        }
+        lines.append("Saved to TrackLogs/cutter-log-v2.csv" + (imuRows.isEmpty ? "." : " and cutter-imu.csv."))
         return lines.joined(separator: "\n")
     }
 }

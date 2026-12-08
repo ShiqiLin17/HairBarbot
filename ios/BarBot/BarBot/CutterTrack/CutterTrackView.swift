@@ -10,8 +10,13 @@
 //  the cutter so the front camera sees at least one tag, and orbit the view (drag) to look
 //  from the side: from the phone's own view, a cutter that is too far away looks right.
 //
+//  IMU fusion: connect the cutter (Cutter tab), then Settings → Calibrate IMU once. After that
+//  the IMU carries the cutter through moments without tags (plan:
+//  ~/.claude/plans/hello-claude-we-ve-now-lazy-puddle.md, summarized in ios/README.md).
+//
 
 import ARKit
+import CutterFusion
 import SceneKit
 import simd
 import SwiftUI
@@ -29,6 +34,11 @@ struct CutterTrackView: View {
     @AppStorage("cutterTagDecimate") private var decimate = 2.0
     @AppStorage("cutterForceThreshold") private var forceThreshold = 400
     @AppStorage("cutterPanelFolded") private var panelFolded = false
+    @AppStorage("cutterIMUFusion") private var fusionOn = true
+    @AppStorage("cutterIMUMount") private var mountJSON = ""
+    @AppStorage("cutterHideSigmaMm") private var hideSigmaMm = 25.0
+    @AppStorage("cutterMaxCoast") private var maxCoast = 3.0
+    @AppStorage("cutterShowRaw") private var showRaw = false
 
     @State private var state = CutterTrackState()
     @State private var session: CutterTrackSession?
@@ -103,13 +113,36 @@ struct CutterTrackView: View {
 
     private var rotations: [Int: Int] { [0: rotation0, 1: rotation1, 2: rotation2] }
 
-    private var settingsKey: String { "\(tagSizeMm)|\(rotation0)|\(rotation1)|\(rotation2)|\(swapSides)|\(decimate)|\(forceThreshold)" }
+    private var settingsKey: String {
+        "\(tagSizeMm)|\(rotation0)|\(rotation1)|\(rotation2)|\(swapSides)|\(decimate)|\(forceThreshold)|"
+            + "\(fusionOn)|\(mountJSON)|\(hideSigmaMm)|\(maxCoast)|\(showRaw)"
+    }
+
+    private var mount: MountCalibration {
+        guard let data = mountJSON.data(using: .utf8),
+              let m = try? JSONDecoder().decode(MountCalibration.self, from: data) else { return .uncalibrated }
+        return m
+    }
 
     private func applySettings() {
         guard let session else { return }
         session.settings = CutterTrackSettings(tagSizeMm: tagSizeMm, rotations: rotations, swapSides: swapSides,
-                                               decimate: Float(decimate), forceThreshold: forceThreshold)
+                                               decimate: Float(decimate), forceThreshold: forceThreshold,
+                                               hideSigmaMm: hideSigmaMm, maxCoast: maxCoast)
         session.scene.setTagRotations(rotations, swapSides: swapSides)
+        session.scene.showRaw = showRaw
+        session.setMount(mount)
+        state.fusionOn = fusionOn
+    }
+
+    private func saveCalibration() {
+        guard let result = session?.takeCalibrationResult(),
+              let data = try? JSONEncoder().encode(result) else { return }
+        mountJSON = String(decoding: data, as: UTF8.self)
+        // A copy next to the logs, for replaying recordings on a Mac (FusionReplay)
+        let folder = CutterRecorder.folder
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? data.write(to: folder.appending(path: "imu-mount.json"))
     }
 
     private func applyHead() {
@@ -147,6 +180,7 @@ struct CutterTrackView: View {
                             state.detectionsPerSecond, state.posesPerSecond, state.detectMs, state.solveMs,
                             state.imageSize.x, state.imageSize.y))
                 Text(poseText)
+                Text(imuText)
                 Text(guardText)
                 Text(String(format: "AR %.0f/s · thermal %@ · tag %.1f mm · rot %d/%d/%d · decimate %.1g",
                             state.arFramesPerSecond, thermalText, tagSizeMm,
@@ -161,6 +195,9 @@ struct CutterTrackView: View {
 
     private var controls: some View {
         VStack(spacing: 8) {
+            if let text = state.calibrationText {
+                calibrationPanel(text)
+            }
             if state.recorder != nil {
                 ProgressView(value: state.recordProgress) { Text("Recording 10 s…").font(.caption) }
                     .tint(.white)
@@ -177,6 +214,7 @@ struct CutterTrackView: View {
                 Spacer()
                 Toggle("Fix", isOn: $state.fixOn).toggleStyle(.button)
                 Toggle("Smooth", isOn: $state.smoothOn).toggleStyle(.button)
+                Toggle("IMU", isOn: $fusionOn).toggleStyle(.button)
             }
             HStack(spacing: 8) {
                 Menu {
@@ -207,6 +245,34 @@ struct CutterTrackView: View {
         .font(.callout)
         .padding(10)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func calibrationPanel(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(text).font(.callout)
+            if let hint = state.calibrationHint {
+                Text(hint).font(.caption).foregroundStyle(.orange)
+            }
+            HStack {
+                if state.calibrationDone {
+                    Button("Save") {
+                        saveCalibration()
+                        session?.scene.clearTrail()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                if state.calibrationCanSkip {
+                    Button("Skip (keep delay)") { session?.skipCalibrationTwist() }
+                        .buttonStyle(.bordered)
+                }
+                Spacer()
+                Button("Cancel", role: .cancel) { session?.cancelIMUCalibration() }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func viewButton(_ title: String, _ preset: CutterScene.ViewPreset) -> some View {
@@ -262,6 +328,35 @@ struct CutterTrackView: View {
                     Text("Speed")
                 }
                 Section {
+                    Toggle("Use the IMU", isOn: $fusionOn)
+                    Text(mount.isCalibrated
+                         ? String(format: "Calibrated: mount fit %.1f° from %d poses, delay %.0f ms.",
+                                  mount.residualDeg, mount.poses, mount.latency * 1000)
+                         : "Not calibrated yet.")
+                        .foregroundStyle(.secondary)
+                    Button(mount.isCalibrated ? "Calibrate IMU again" : "Calibrate IMU") {
+                        showSettings = false
+                        session?.startIMUCalibration()
+                    }
+                    .disabled(cutterLink.connectedName == nil)
+                    if mount.isCalibrated {
+                        Button("Forget calibration") { mountJSON = "" }
+                    }
+                    Stepper(value: $hideSigmaMm, in: 5...100, step: 5) {
+                        Text(String(format: "Hide above ±%.0f mm uncertainty", hideSigmaMm))
+                    }
+                    Stepper(value: $maxCoast, in: 0.5...10, step: 0.5) {
+                        Text(String(format: "Hide after %.1f s without tags", maxCoast))
+                    }
+                    Toggle("Show the raw tag pose (faint)", isOn: $showRaw)
+                } header: {
+                    Text("IMU fusion")
+                } footer: {
+                    Text(cutterLink.connectedName == nil
+                         ? "Connect the cutter in the Cutter tab first."
+                         : "Calibrate once (and again if the IMU board is moved): with tags in view, hold the cutter still in 8 different orientations, then twist it quickly for 5 s. Without tags, the IMU keeps the cutter going and it fades as the uncertainty grows (blue sphere).")
+                }
+                Section {
                     Stepper(value: $forceThreshold, in: 50...4000, step: 50) {
                         Text("Touching above \(forceThreshold) (raw)")
                     }
@@ -303,9 +398,33 @@ struct CutterTrackView: View {
     private var sourceColor: Color {
         switch state.source {
         case .tags: .green
+        case .fused: .blue
+        case .imu: .orange
         case .stale: .yellow
         case .lost: .gray
         }
+    }
+
+    private var imuText: String {
+        if !fusionOn { return "imu: fusion off" }
+        guard cutterLink.connectedName != nil else { return "imu: cutter not connected" }
+        var text = String(format: "imu: %.0f/s · dropped %d", state.imuPerSecond, state.imuDropped)
+        if let c = state.imuCalibration {
+            text += " · chip cal g\((c >> 4) & 3) a\((c >> 2) & 3)"
+        }
+        if let blocked = state.fusionBlocked { return text + " · " + blocked }
+        if let s = state.sigmaPosition, let r = state.sigmaRotationDeg {
+            text += String(format: " · σ %.1f mm %.1f°", s * 1000, r)
+        }
+        if let gap = state.sinceTag, gap > CutterTrackSession.fusedWithin {
+            text += String(format: " · no tags %.1f s", gap)
+        }
+        if let r = state.reacquire {
+            text += String(format: " · back after %.1f s: %.1f mm %.1f°", r.gap, r.positionMm, r.rotationDeg)
+        }
+        if state.rejectedTags > 0 { text += " · rejected \(state.rejectedTags)" }
+        if state.fusionRestarts > 0 { text += " · restarts \(state.fusionRestarts)" }
+        return text
     }
 
     private var tagsText: String {

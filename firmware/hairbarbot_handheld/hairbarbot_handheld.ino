@@ -6,15 +6,18 @@
 
   This board (schematic: "BarBot Cutter Electronics" Rev 3):
     - drives the roller motor (DC, on the board's motor driver) and holds it at a length using its encoder
-    - reads a BNO08x orientation sensor over SPI (which way the cutter points / is tilted)
-    - reads three force sensors (FSR1..3), reported as raw numbers for now
+    - reads a BNO055 orientation sensor over I2C (SDA 21, SCL 22, RST 33, address 0x28) in IMUPLUS
+      mode (gyro + accelerometer, no magnetometer: the motor is too close). Its samples go to the
+      phone 100 times a second ("IM" lines), where they're fused with the AprilTag poses.
+      The sensor is read by its own task, so the motor loop never waits on I2C.
+    - reads three force sensors (FSR1..3), reported as raw numbers for now (not wired yet)
     - talks over USB serial AND Bluetooth (same commands on both)
   Rev 3 has no E-stop, no trigger, no clipper or vacuum relay, and no rolled-distance encoder.
   The Hall sensor (GPIO 35) isn't connected yet, so homing is manual (see H below).
-  The older stepper/BNO055 version of this file is in the git history.
+  The older stepper version of this file is in the git history.
 
-  Libraries (Arduino Library Manager): NimBLE-Arduino (2.x), ESP32Encoder, Adafruit BNO08x
-  (+ Adafruit BusIO, Adafruit Unified Sensor). Board: "ESP32 Dev Module".
+  Libraries (Arduino Library Manager): NimBLE-Arduino (2.x), ESP32Encoder. The BNO055 is driven
+  directly through its registers (Wire), so no IMU library is needed. Board: "ESP32 Dev Module".
   Build + flash from the terminal (this board's USB chip needs the slower upload speed):
     arduino-cli compile --fqbn esp32:esp32:esp32 .
     arduino-cli upload  --fqbn esp32:esp32:esp32:UploadSpeed=115200 -p <port> .
@@ -27,14 +30,18 @@
     G <mm>       roller target length, 3..60 mm (ignored unless READY)
     D <pwr> <ms> motor test: drive at pwr % (-100..100, + = out) for up to 500 ms. Not in FAULT.
     K <counts>   set encoder counts per mm of roller travel (saved on the board). K alone prints it.
-    I            retry starting the orientation sensor (motor must be stopped)
+    I            restart the orientation sensor (hardware reset, takes ~1 s, motor keeps running)
+    C            save the orientation sensor's calibration (when gyro and accel are calibrated);
+                 it's loaded again at every start. C 0 forgets it.
+    V 1 / V 0    also print the IM lines on USB (off by default: USB at 115200 can't keep up with
+                 them plus ST; lines that don't fit are skipped, never waited for)
     S            stop now: motor off, FAULT
     R            reset fault
     ?            print one status line now
     P            heartbeat (does nothing)
   Board -> PC/phone
     ST qw qx qy qz rolled guard target state flags        (50 Hz, same layout as before)
-       qw..qz = orientation quaternion (BNO08x rotation vector)
+       qw..qz = orientation quaternion (BNO055, IMUPLUS: heading is relative and drifts slowly)
        rolled = always 0 (no rolled-distance encoder on Rev 3)
        guard  = roller length now, mm (before homing: mm moved since power-up)
        state  : 0 NOT_HOMED, 1 HOMING, 2 READY, 4 FAULT
@@ -42,6 +49,15 @@
                 (2 clipper, 4 vacuum, 8 E-stop OK, 16 roller encoder, 64 trigger, 128 permit: always 0)
     EX counts pwm fsr1 fsr2 fsr3                         (10 Hz)
        counts = motor encoder count, pwm = motor power % now, fsr = raw 0..4095
+    IM t_us qw qx qy qz ax ay az lx ly lz gx gy gz cal   (~100 Hz, one per new sensor sample;
+                                                           Bluetooth, and USB only after V 1)
+       t_us     = board time of the reading, microseconds since power-up (64-bit, never wraps)
+       qw..qz   = orientation quaternion, raw: 16384 = 1.0
+       ax..az   = acceleration incl. gravity, cm/s^2 (sensor axes)
+       lx..lz   = linear acceleration = gravity removed by the sensor, cm/s^2
+       gx..gz   = turn rate, raw: 16 = 1 deg/s
+       cal      = calibration status byte: bits 7-6 system, 5-4 gyro, 3-2 accel, 1-0 mag (3 = done)
+       Over Bluetooth two IM lines usually share one notification (sent at least every 15 ms).
     OK | DONE | HOMED | ERR <text> | FAULT <reason>
 
   Bluetooth (Bluetooth Low Energy, "Nordic UART Service" layout, so phone apps like nRF Connect work):
@@ -64,18 +80,19 @@
     4. The motor never moves on its own at power-up.
 */
 
-#include <SPI.h>
+#include <Wire.h>
 #include <Preferences.h>
 #include <ESP32Encoder.h>
-#include <Adafruit_BNO08x.h>
 #include <NimBLEDevice.h>
 #include <esp_mac.h>
+#include <esp_timer.h>
 
-// ---------------------------------------------------------------- Pins (Rev 3 schematic)
+// ---------------------------------------------------------------- Pins (Rev 3/4 schematic)
 const uint8_t PIN_MOT1 = 13, PIN_MOT2 = 27;   // motor channel M0 (DIP switch on "Motor")
 const uint8_t PIN_M1A = 4, PIN_M1B = 2;       // motor channel M1: unused, held off
 const uint8_t PIN_ENCA = 26, PIN_ENCB = 25;   // motor encoder
-const uint8_t PIN_IMU_CS = 5, PIN_IMU_INT = 14, PIN_IMU_RST = 33;   // BNO08x SPI (SCK 18, MISO 19, MOSI 23)
+const uint8_t PIN_IMU_SDA = 21, PIN_IMU_SCL = 22, PIN_IMU_RST = 33;   // BNO055, I2C address 0x28
+const uint8_t PIN_IMU_INT = 14;               // BNO055 INT: motion events only (no data-ready), unused
 const uint8_t PIN_HALL = 35;                  // A1104 Hall switch (not connected yet, unused)
 const uint8_t PIN_FSR[3] = {36, 39, 34};      // force sensors TOUCH1..3 (analog)
 
@@ -101,12 +118,12 @@ const unsigned long STATUS_MS = 20, EXTRA_MS = 100, CONTROL_MS = 5;
 
 // ---------------------------------------------------------------- Objects / state
 ESP32Encoder encoder;
-Adafruit_BNO08x bno(PIN_IMU_RST);
 Preferences prefs;
 
 enum { ST_NOT_HOMED = 0, ST_HOMING = 1, ST_READY = 2, ST_FAULT = 4 };
 uint8_t state = ST_NOT_HOMED;
-bool homed = false, imuStarted = false;
+bool homed = false;
+bool imuToUsb = false;                 // V 1: IM lines on USB too
 float countsPerMm = DEFAULT_COUNTS_PER_MM;
 float offsetMm = 0;                    // length = counts / countsPerMm + offsetMm
 float targetMm = 0;
@@ -141,21 +158,25 @@ char bleName[20];
 long counts() { return ENC_DIR * (long)encoder.getCount(); }
 float lengthMm() { return counts() / countsPerMm + offsetMm; }
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
-bool imuOk() { return imuStarted && millis() - lastImuMs < 200; }
+bool imuOk() { return lastImuMs != 0 && millis() - lastImuMs < 200; }
 
-// Send one line to the phone (if connected), split to fit the link's packet size.
-void bleSend(const char* line) {
-  if (!bleConnected || !bleTx) return;
-  char buf[160];
-  int n = snprintf(buf, sizeof(buf), "%s\n", line);
-  if (n <= 0) return;
-  if (n > (int)sizeof(buf) - 1) n = sizeof(buf) - 1;
+// Send bytes (whole lines, each ending in \n) to the phone, split to fit the link's packet size.
+void bleSendRaw(const char* data, int n) {
+  if (!bleConnected || !bleTx || n <= 0) return;
   int chunk = (int)bleServer->getPeerMTU(bleConnHandle) - 3;
   if (chunk < 20) chunk = 20;
   for (int i = 0; i < n; i += chunk) {
     int len = (n - i < chunk) ? n - i : chunk;
-    bleTx->notify((const uint8_t*)buf + i, len);
+    bleTx->notify((const uint8_t*)data + i, len);
   }
+}
+
+// Send one line to the phone (if connected).
+void bleSend(const char* line) {
+  char buf[160];
+  int n = snprintf(buf, sizeof(buf), "%s\n", line);
+  if (n > (int)sizeof(buf) - 1) { n = sizeof(buf) - 1; buf[n - 1] = '\n'; }
+  bleSendRaw(buf, n);
 }
 
 // One line out, to USB and the phone.
@@ -234,31 +255,255 @@ void controlMotor() {
   if (sign != 0 && now - poweredSinceMs > MOVE_TIMEOUT_MS) fault("MOVE_TIMEOUT");
 }
 
-// ---------------------------------------------------------------- Orientation sensor (BNO08x, SPI)
-// Blocks for up to ~1 s if the sensor doesn't answer, so only call it with the motor off.
-void startImu() {
-  imuStarted = bno.begin_SPI(PIN_IMU_CS, PIN_IMU_INT);
-  if (imuStarted) imuStarted = bno.enableReport(SH2_ROTATION_VECTOR, 10000);   // 100 Hz
-  if (imuStarted) { reply("OK IMU started"); return; }
-  // INT is pulled up here; the sensor pulls it low when it has data. Always high = no answer
-  // (no power, a loose wire, or not in SPI mode); low = it's there but SPI isn't working.
-  char buf[96];
-  snprintf(buf, sizeof(buf), "ERR IMU not found (INT pin %s). Check power/wiring, then send I to retry",
-           digitalRead(PIN_IMU_INT) ? "stays high" : "is low");
-  reply(buf);
+// ---------------------------------------------------------------- Orientation sensor (BNO055, I2C)
+// Everything that touches I2C runs in imuTask (its own FreeRTOS task), so a slow or stuck sensor
+// can never hold up the motor loop. The task hands samples to loop() through imuQueue, and text
+// messages through imuMsgQueue; loop() sends both out. loop() asks the task for things through
+// imuRequest.
+//
+// The BNO055 updates its fused output 100 times a second but has no data-ready pin for it, so the
+// task reads every 5 ms and only passes a sample on when the fused data has changed. The reading
+// time is the sample's timestamp (at most ~5 ms late; the phone's clock mapping absorbs that).
+const uint8_t BNO_ADDR = 0x28;
+const uint8_t BNO_CHIP_ID = 0x00, BNO_PAGE_ID = 0x07, BNO_DATA = 0x08, BNO_OPR_MODE = 0x3D,
+              BNO_SYS_STATUS = 0x39, BNO_SYS_ERR = 0x3A,
+              BNO_PWR_MODE = 0x3E, BNO_SYS_TRIGGER = 0x3F, BNO_UNIT_SEL = 0x3B, BNO_OFFSETS = 0x55;
+const uint8_t BNO_MODE_CONFIG = 0x00, BNO_MODE_IMUPLUS = 0x08;
+const uint8_t BNO_DATA_LEN = 0x36 - 0x08;     // 0x08..0x35: accel, mag, gyro, euler, quat, linear,
+                                              // gravity, temperature, calibration status
+const uint8_t BNO_OFFSETS_LEN = 22;           // calibration offsets 0x55..0x6A
+// where each part sits in the block read from BNO_DATA
+const uint8_t D_ACC = 0, D_GYR = 12, D_QUA = 24, D_LIA = 32, D_GRV = 38, D_CAL = 45;
+const TickType_t IMU_PERIOD = pdMS_TO_TICKS(5);
+const int IMU_MAX_FAILS = 5;                  // reads failed in a row: reset the sensor
+const unsigned long IMU_STUCK_MS = 500;       // reads work but no new sample this long: reset it
+const int IMU_MAX_AUTO_RESTARTS = 3;          // then give up until I
+
+struct ImuSample {
+  int64_t tUs;                                // esp_timer time of the reading
+  int16_t q[4], acc[3], lia[3], gyr[3];       // raw sensor units (see the IM line above)
+  uint8_t cal;
+};
+QueueHandle_t imuQueue;                       // ImuSample, task -> loop
+QueueHandle_t imuMsgQueue;                    // char[96], task -> loop
+enum { IMU_REQ_NONE = 0, IMU_REQ_RESTART = 1, IMU_REQ_SAVE_CAL = 2, IMU_REQ_FORGET_CAL = 3 };
+volatile uint8_t imuRequest = IMU_REQ_NONE;   // loop -> task
+Preferences imuPrefs;                         // used only by the task ("hbimu" namespace)
+
+// From the task: a message for loop() to send (dropped if the queue is full).
+void imuMsg(const char* text) {
+  char m[96];
+  strncpy(m, text, sizeof(m) - 1);
+  m[sizeof(m) - 1] = 0;
+  xQueueSend(imuMsgQueue, m, 0);
+}
+
+bool bnoWrite(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(BNO_ADDR);
+  Wire.write(reg);
+  Wire.write(val);
+  return Wire.endTransmission() == 0;
+}
+
+bool bnoWriteBlock(uint8_t reg, const uint8_t* data, uint8_t n) {
+  Wire.beginTransmission(BNO_ADDR);
+  Wire.write(reg);
+  Wire.write(data, n);
+  return Wire.endTransmission() == 0;
+}
+
+bool bnoRead(uint8_t reg, uint8_t* buf, uint8_t n) {
+  Wire.beginTransmission(BNO_ADDR);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(BNO_ADDR, n) != n) return false;
+  for (uint8_t i = 0; i < n; i++) buf[i] = Wire.read();
+  return true;
+}
+
+// Mode changes need settling time (datasheet: 7 ms into a fusion mode, 19 ms into CONFIG).
+bool bnoSetMode(uint8_t mode) {
+  bool ok = bnoWrite(BNO_OPR_MODE, mode);
+  vTaskDelay(pdMS_TO_TICKS(mode == BNO_MODE_CONFIG ? 25 : 20));
+  return ok;
+}
+
+// Hardware reset, then set up: IMUPLUS, external crystal, saved calibration. Takes ~0.7-1 s.
+bool bnoStart() {
+  digitalWrite(PIN_IMU_RST, LOW);
+  vTaskDelay(pdMS_TO_TICKS(2));
+  digitalWrite(PIN_IMU_RST, HIGH);
+  uint8_t id = 0;
+  for (int i = 0; i < 100 && id != 0xA0; i++) {      // boots in ~650 ms
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (!bnoRead(BNO_CHIP_ID, &id, 1)) id = 0;
+  }
+  if (id != 0xA0) {
+    imuMsg("ERR IMU not found on I2C (0x28). Check power/SDA 21/SCL 22, then send I to retry");
+    return false;
+  }
+  vTaskDelay(pdMS_TO_TICKS(50));                     // answers its ID before it's ready for setup
+  bool ok = bnoWrite(BNO_PAGE_ID, 0);
+  ok = ok && bnoSetMode(BNO_MODE_CONFIG);
+  ok = ok && bnoWrite(BNO_PWR_MODE, 0x00);           // normal power
+  ok = ok && bnoWrite(BNO_UNIT_SEL, 0x00);           // m/s^2 (x100), deg/s (x16), Windows orientation
+  uint8_t off[BNO_OFFSETS_LEN];
+  bool restored = imuPrefs.getBytes("cal", off, sizeof(off)) == sizeof(off);
+  if (ok && restored) ok = bnoWriteBlock(BNO_OFFSETS, off, sizeof(off));
+  ok = ok && bnoWrite(BNO_SYS_TRIGGER, 0x80);        // use the board's 32 kHz crystal
+  vTaskDelay(pdMS_TO_TICKS(10));
+  ok = ok && bnoSetMode(BNO_MODE_IMUPLUS);
+  uint8_t mode = 0xFF;
+  for (int tries = 0; ok && tries < 3; tries++) {    // check the mode change really happened
+    if (bnoRead(BNO_OPR_MODE, &mode, 1) && (mode & 0x0F) == BNO_MODE_IMUPLUS) break;
+    bnoSetMode(BNO_MODE_IMUPLUS);
+  }
+  if (!ok || (mode & 0x0F) != BNO_MODE_IMUPLUS) {
+    char m[96];
+    snprintf(m, sizeof(m), "ERR IMU found but setup failed (mode 0x%02X). Send I to retry", mode);
+    imuMsg(m);
+    return false;
+  }
+  imuMsg(restored ? "OK IMU started (IMUPLUS, saved calibration loaded)"
+                  : "OK IMU started (IMUPLUS, no saved calibration: move it around, then send C)");
+  return true;
+}
+
+// Reads the calibration offsets (only valid in CONFIG mode) and saves them.
+void bnoSaveCalibration() {
+  uint8_t cal = 0;
+  if (!bnoRead(BNO_DATA + D_CAL, &cal, 1)) { imuMsg("ERR IMU not answering"); return; }
+  int gyr = (cal >> 4) & 3, acc = (cal >> 2) & 3;
+  if (gyr < 3 || acc < 3) {
+    char m[96];
+    snprintf(m, sizeof(m), "ERR IMU not calibrated yet (gyro %d/3, accel %d/3): hold still, then turn "
+             "it to ~6 resting poses", gyr, acc);
+    imuMsg(m);
+    return;
+  }
+  uint8_t off[BNO_OFFSETS_LEN];
+  bool ok = bnoSetMode(BNO_MODE_CONFIG) && bnoRead(BNO_OFFSETS, off, sizeof(off));
+  bnoSetMode(BNO_MODE_IMUPLUS);
+  if (!ok) { imuMsg("ERR couldn't read the IMU calibration"); return; }
+  imuPrefs.putBytes("cal", off, sizeof(off));
+  imuMsg("OK IMU calibration saved");
+}
+
+int16_t le16(const uint8_t* p) { return (int16_t)(p[0] | (p[1] << 8)); }
+
+void imuTask(void*) {
+  imuPrefs.begin("hbimu", false);
+  Wire.begin(PIN_IMU_SDA, PIN_IMU_SCL, 400000);
+  Wire.setTimeOut(20);                               // ms; the BNO055 stretches the clock
+  bool running = bnoStart();
+  int fails = 0, autoRestarts = 0;
+  unsigned long lastNewMs = millis();
+  uint8_t prev[BNO_DATA_LEN] = {0};
+  TickType_t wake = xTaskGetTickCount();
+  for (;;) {
+    vTaskDelayUntil(&wake, IMU_PERIOD);
+    uint8_t req = imuRequest;
+    if (req != IMU_REQ_NONE) {
+      imuRequest = IMU_REQ_NONE;
+      if (req == IMU_REQ_RESTART) { running = bnoStart(); fails = 0; autoRestarts = 0; lastNewMs = millis(); }
+      else if (req == IMU_REQ_SAVE_CAL) { if (running) bnoSaveCalibration(); else imuMsg("ERR IMU not running"); }
+      else if (req == IMU_REQ_FORGET_CAL) { imuPrefs.remove("cal"); imuMsg("OK IMU calibration forgotten"); }
+      wake = xTaskGetTickCount();
+    }
+    if (!running) continue;
+
+    uint8_t d[BNO_DATA_LEN];
+    int64_t t = esp_timer_get_time();
+    if (!bnoRead(BNO_DATA, d, BNO_DATA_LEN)) {
+      if (++fails >= IMU_MAX_FAILS) {
+        imuMsg("ERR IMU stopped answering, resetting it");
+        running = bnoStart();
+        fails = 0;
+        wake = xTaskGetTickCount();
+      }
+      continue;
+    }
+    fails = 0;
+    // new fused sample? (quaternion, linear acceleration, gravity)
+    if (memcmp(d + D_QUA, prev + D_QUA, D_GRV + 6 - D_QUA) == 0) {
+      // Reads work but nothing changes: the chip isn't running its fusion. Say why, and reset it.
+      if (millis() - lastNewMs > IMU_STUCK_MS) {
+        uint8_t st[2] = {0xFF, 0xFF}, mode = 0xFF;
+        bnoRead(BNO_SYS_STATUS, st, 2);
+        bnoRead(BNO_OPR_MODE, &mode, 1);
+        char m[96];
+        snprintf(m, sizeof(m), "ERR IMU gives no new data (mode 0x%02X, status %u, error %u)%s", mode, st[0],
+                 st[1], autoRestarts < IMU_MAX_AUTO_RESTARTS ? ", resetting it" : ". Send I to retry");
+        imuMsg(m);
+        if (autoRestarts < IMU_MAX_AUTO_RESTARTS) { autoRestarts++; running = bnoStart(); }
+        else running = false;
+        lastNewMs = millis();
+        wake = xTaskGetTickCount();
+      }
+      continue;
+    }
+    memcpy(prev, d, sizeof(d));
+    lastNewMs = millis();
+
+    ImuSample s;
+    s.tUs = t;
+    for (int i = 0; i < 4; i++) s.q[i] = le16(d + D_QUA + 2 * i);
+    for (int i = 0; i < 3; i++) {
+      s.acc[i] = le16(d + D_ACC + 2 * i);
+      s.lia[i] = le16(d + D_LIA + 2 * i);
+      s.gyr[i] = le16(d + D_GYR + 2 * i);
+    }
+    s.cal = d[D_CAL];
+    xQueueSend(imuQueue, &s, 0);                     // loop() behind: drop (the phone sees the gap)
+  }
+}
+
+// ---------------------------------------------------------------- IMU samples out (loop task)
+char imBatch[256];                    // IM lines waiting to go to the phone together
+int imBatchLen = 0, imBatchCount = 0;
+unsigned long imBatchStartMs = 0;
+const int IM_BATCH = 2;               // lines per notification
+const unsigned long IM_BATCH_MAX_MS = 15;
+
+void flushImBatch() {
+  bleSendRaw(imBatch, imBatchLen);
+  imBatchLen = 0;
+  imBatchCount = 0;
 }
 
 void pollImu() {
-  if (!imuStarted) return;
-  if (bno.wasReset()) bno.enableReport(SH2_ROTATION_VECTOR, 10000);
-  sh2_SensorValue_t v;
-  if (bno.getSensorEvent(&v) && v.sensorId == SH2_ROTATION_VECTOR) {
-    qw = v.un.rotationVector.real;
-    qx = v.un.rotationVector.i;
-    qy = v.un.rotationVector.j;
-    qz = v.un.rotationVector.k;
+  char m[96];
+  while (xQueueReceive(imuMsgQueue, m, 0) == pdTRUE) reply(m);
+
+  ImuSample s;
+  while (xQueueReceive(imuQueue, &s, 0) == pdTRUE) {
+    qw = s.q[0] / 16384.0f; qx = s.q[1] / 16384.0f; qy = s.q[2] / 16384.0f; qz = s.q[3] / 16384.0f;
     lastImuMs = millis();
+    char line[128];
+    int n = snprintf(line, sizeof(line), "IM %lld %d %d %d %d %d %d %d %d %d %d %d %d %d %u\n",
+                     (long long)s.tUs, s.q[0], s.q[1], s.q[2], s.q[3], s.acc[0], s.acc[1], s.acc[2],
+                     s.lia[0], s.lia[1], s.lia[2], s.gyr[0], s.gyr[1], s.gyr[2], s.cal);
+    if (n <= 0 || n >= (int)sizeof(line)) continue;
+    if (imuToUsb && Serial.availableForWrite() > n) Serial.write((const uint8_t*)line, n);   // never wait
+    if (!bleConnected) continue;
+    if (imBatchLen + n > (int)sizeof(imBatch)) flushImBatch();
+    if (imBatchCount == 0) imBatchStartMs = millis();
+    memcpy(imBatch + imBatchLen, line, n);
+    imBatchLen += n;
+    if (++imBatchCount >= IM_BATCH) flushImBatch();
   }
+  if (imBatchCount > 0 && millis() - imBatchStartMs >= IM_BATCH_MAX_MS) flushImBatch();
+}
+
+void startImuTask() {
+  pinMode(PIN_IMU_RST, OUTPUT);
+  digitalWrite(PIN_IMU_RST, HIGH);
+  pinMode(PIN_IMU_INT, INPUT);
+  imuQueue = xQueueCreate(32, sizeof(ImuSample));
+  imuMsgQueue = xQueueCreate(8, 96);
+  // Same core as loop() (core 1), one priority above it so the 5 ms reads stay regular. It sleeps
+  // while I2C transfers run, so loop() still gets the CPU.
+  xTaskCreatePinnedToCore(imuTask, "imu", 4096, nullptr, 2, nullptr, 1);
 }
 
 // ---------------------------------------------------------------- Bluetooth callbacks (Bluetooth task)
@@ -398,8 +643,15 @@ void handleLine(char* line) {
       reply(buf);
       break;
     case 'I':
-      if (pwmNow != 0 || tracking || testUntil) { reply("ERR stop the motor first (S)"); break; }
-      startImu();
+      imuRequest = IMU_REQ_RESTART;                 // the IMU task resets it and reports back
+      reply("OK restarting IMU");
+      break;
+    case 'C':
+      imuRequest = (arg && arg[0] == '0') ? IMU_REQ_FORGET_CAL : IMU_REQ_SAVE_CAL;
+      break;
+    case 'V':
+      imuToUsb = arg && arg[0] == '1';
+      reply(imuToUsb ? "OK IM lines on USB" : "OK IM lines off USB");
       break;
     case 'S': fault("STOP_CMD"); break;
     case 'R':
@@ -456,6 +708,7 @@ void setup() {
   pinMode(PIN_M1A, OUTPUT); digitalWrite(PIN_M1A, LOW);
   pinMode(PIN_M1B, OUTPUT); digitalWrite(PIN_M1B, LOW);
 
+  Serial.setTxBufferSize(1024);                      // must come before begin()
   Serial.begin(115200);
   prefs.begin("hairbarbot", false);
   countsPerMm = prefs.getFloat("cpm", DEFAULT_COUNTS_PER_MM);
@@ -469,7 +722,7 @@ void setup() {
   for (uint8_t p : PIN_FSR) pinMode(p, INPUT);
   analogReadResolution(12);
 
-  startImu();
+  startImuTask();                                    // reports "OK IMU started" or an ERR in ~1 s
   setupBluetooth();
   char buf[64];
   snprintf(buf, sizeof(buf), "Counts per mm: %.2f%s", countsPerMm,

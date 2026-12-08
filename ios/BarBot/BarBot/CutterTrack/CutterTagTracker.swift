@@ -13,6 +13,7 @@
 import Accelerate
 import AprilTagC
 import CoreVideo
+import CutterFusion
 import Foundation
 import os
 import simd
@@ -48,6 +49,10 @@ nonisolated struct CutterTagFrame: Sendable {
     var tags: [SeenTag]
     /// Cutter → world (meters), if a pose passed the checks.
     var cutterWorld: simd_float4x4?
+    /// The same pose in the REAL camera frame (OpenCV: x right, y down, z forward), cutter → camera.
+    /// This is what the IMU fusion uses (see CutterFusion/Frames.swift).
+    var cameraRotation: simd_double3x3?
+    var cameraOrigin: SIMD3<Double>?
     var rmsPx: Double
     /// One tag with two similar answers; the one closest to the last good pose was used.
     var ambiguous: Bool
@@ -97,6 +102,14 @@ nonisolated final class CutterTagTracker: @unchecked Sendable {
         queue.async { self.lastRotation = nil }
     }
 
+    /// Use this rotation (cutter → camera, real frame) as the prior for the next picture, e.g. the
+    /// IMU fusion's prediction. It picks between the two answers a single tag seen face-on can give.
+    func setPrior(_ rotation: simd_double3x3) {
+        let r = simd_float3x3(columns: (SIMD3<Float>(rotation.columns.0), SIMD3<Float>(rotation.columns.1),
+                                        SIMD3<Float>(rotation.columns.2)))
+        queue.async { self.lastRotation = r }
+    }
+
     /// Works on a picture in the background, unless one is still being worked on (then skips it).
     func submit(_ input: CutterTagInput, done: @escaping @Sendable (CutterTagFrame) -> Void) {
         let start = busy.withLock { isBusy -> Bool in
@@ -113,8 +126,9 @@ nonisolated final class CutterTagTracker: @unchecked Sendable {
     }
 
     private func process(_ input: CutterTagInput) -> CutterTagFrame {
-        var frame = CutterTagFrame(time: input.time, tags: [], cutterWorld: nil, rmsPx: 0, ambiguous: false,
-                                   agreeMm: nil, agreeDeg: nil, detectMs: 0, solveMs: 0, imageSize: .zero)
+        var frame = CutterTagFrame(time: input.time, tags: [], cutterWorld: nil, cameraRotation: nil, cameraOrigin: nil,
+                                   rmsPx: 0, ambiguous: false, agreeMm: nil, agreeDeg: nil, detectMs: 0, solveMs: 0,
+                                   imageSize: .zero)
         // Copy the brightness plane, so ARKit gets its picture back right away
         let pb = input.picture
         CVPixelBufferLockBaseAddress(pb, .readOnly)
@@ -192,26 +206,18 @@ nonisolated final class CutterTagTracker: @unchecked Sendable {
         guard result.ok != 0 else { return frame }
         // C gives cutter → camera, row-major, OpenCV camera (x right, y down, z forward), for the
         // flipped picture, so this is the real (unmirrored) pose. The prior stays in this frame.
-        let r = withUnsafeBytes(of: result.R) { Array($0.bindMemory(to: Double.self)) }.map { Float($0) }
-        let rotation = simd_float3x3(rows: [SIMD3(r[0], r[1], r[2]), SIMD3(r[3], r[4], r[5]), SIMD3(r[6], r[7], r[8])])
-        let t = SIMD3(Float(result.t.0), Float(result.t.1), Float(result.t.2))
-        lastRotation = rotation
-        // → ARKit's camera space, which matches the mirrored picture (x right, y up, z toward
-        // the viewer): mirror x back (x → −x), then flip y and z. Together that's −1 on all
-        // three axes, so a cutter point c lands at −(R·c + t). Writing that as (−R·M)·(M·c) − t
-        // with M = diag(−1, 1, 1) keeps the rotation proper (det +1, so the smoothing filter's
-        // quaternions work): the pose places the cutter mirrored left to right, which is how
-        // the cutter looks in ARKit's mirrored world. CutterScene draws the parts through M
-        // and the guard distance mirrors the guard points the same way.
-        let m = simd_float3x3(diagonal: SIMD3(-1, 1, 1))
-        let arRotation = -rotation * m
-        let arT = -t
-        var cutterToCamera = matrix_identity_float4x4
-        cutterToCamera.columns.0 = SIMD4(arRotation.columns.0, 0)
-        cutterToCamera.columns.1 = SIMD4(arRotation.columns.1, 0)
-        cutterToCamera.columns.2 = SIMD4(arRotation.columns.2, 0)
-        cutterToCamera.columns.3 = SIMD4(arT, 1)
-        frame.cutterWorld = input.cameraToWorld * cutterToCamera
+        let r = withUnsafeBytes(of: result.R) { Array($0.bindMemory(to: Double.self)) }
+        let rotation = simd_double3x3(rows: [SIMD3(r[0], r[1], r[2]), SIMD3(r[3], r[4], r[5]), SIMD3(r[6], r[7], r[8])])
+        let t = SIMD3(result.t.0, result.t.1, result.t.2)
+        lastRotation = simd_float3x3(columns: (SIMD3<Float>(rotation.columns.0), SIMD3<Float>(rotation.columns.1),
+                                               SIMD3<Float>(rotation.columns.2)))
+        frame.cameraRotation = rotation
+        frame.cameraOrigin = t
+        // → ARKit's camera space, which matches the mirrored picture. The pose places the cutter
+        // mirrored left to right, which is how it looks in ARKit's mirrored world; CutterScene draws
+        // the parts through diag(−1, 1, 1) and the guard distance mirrors the guard points the
+        // same way. Details (and a unit test) in CutterFusion/Frames.swift.
+        frame.cutterWorld = input.cameraToWorld * Frames.arkitCutterToCamera(rotation: rotation, origin: t)
         return frame
     }
 

@@ -1,11 +1,11 @@
 # Cutter bring-up: where we are and what's next
 
-Last updated 2026-12-03. For whoever picks up the Rev 3 cutter board + Bluetooth work.
+Last updated 2026-12-07. For whoever picks up the Rev 3 cutter board + Bluetooth work.
 
 ## Where things stand
 
 - **Firmware** (`firmware/hairbarbot_handheld/hairbarbot_handheld.ino`) is ported to the **Rev 3 board**
-  (Maker-ESP32: DC motor + encoder, BNO08x over SPI, 3 force sensors). It talks over **USB and Bluetooth**
+  (Maker-ESP32: DC motor + encoder, BNO055 over I²C, 3 force sensors). It talks over **USB and Bluetooth**
   (`HairBarbot-8252`) with the same text commands. The full command list is at the top of the file.
 - **BarBot test app → Cutter tab** (`ios/BarBot/BarBot/CutterTestView.swift`, link code in
   `ios/BarBot/Shared/CutterLink.swift`) connects over Bluetooth and has: live readings, homing, length,
@@ -19,7 +19,9 @@ Last updated 2026-12-03. For whoever picks up the Rev 3 cutter board + Bluetooth
   - **Homing faults.** Most likely because of the placeholder above: a 0.05 mm "close enough" window
     is only ~5 counts at 100 counts/mm, so the motor overshoots back and forth until a fault trips.
     Check the console for which FAULT it was.
-  - **Orientation sensor (BNO08x) isn't wired yet.** "ERR IMU not found" is expected until it is.
+  - **IMU (BNO055, I²C) is wired** (schematic Rev 4) and the firmware streams it (`IM` lines, ~100/s,
+    Bluetooth) for the Cutter Track IMU fusion. **Not yet run on the board** (compiled only, 2026-12-07).
+  - **Force sensors aren't wired yet**, so the planned scalp-contact constraint is deferred.
   - **HairBarbot user app** still has the placeholder Connect button. Only swap in the real link
     after the test app works (plan: `~/.claude/plans/hi-claude-i-have-swirling-frost.md`, Step 3, on
     Bryson's Mac).
@@ -43,7 +45,10 @@ Last updated 2026-12-03. For whoever picks up the Rev 3 cutter board + Bluetooth
 4. **Length:** send a few lengths (10, 30, 60 mm) and check each with calipers.
 5. **If it still faults or hunts back and forth**, tune at the top of the firmware: `KP` (power per mm
    of error), `PWM_MIN` (least power that moves it), `DEADBAND_MM` (close enough), `MOVE_TIMEOUT_MS`.
-6. **Wire the BNO08x** (SPI, PS0 + PS1 high), then send `I` or tap **Retry orientation sensor**.
+6. **IMU bring-up:** flash, then over USB expect `OK IMU started` within ~1 s. Send `V 1` and check
+   `IM` lines arrive (~100/s) and the quaternion changes as you turn the cutter; `V 0` to stop. Hold
+   it still, then rest it in ~6 orientations until the Cutter tab shows gyro 3/3 and accel 3/3, then
+   **Save IMU calibration (C)**. In Cutter Track: Settings → **Calibrate IMU** (the mount).
 7. Run the link tests in the plan and log results in `docs/ios-test-log.md`.
 8. Then: the HairBarbot user app (Step 3 of the plan), and later moving the "brain" to the phone.
 
@@ -52,7 +57,7 @@ Last updated 2026-12-03. For whoever picks up the Rev 3 cutter board + Bluetooth
 ```bash
 brew install arduino-cli
 arduino-cli core install esp32:esp32
-arduino-cli lib install NimBLE-Arduino ESP32Encoder "Adafruit BNO08x"
+arduino-cli lib install NimBLE-Arduino ESP32Encoder
 cd firmware/hairbarbot_handheld
 arduino-cli compile --fqbn esp32:esp32:esp32 .
 arduino-cli upload  --fqbn esp32:esp32:esp32:UploadSpeed=115200 -p /dev/cu.usbserial-XXXX .

@@ -17,6 +17,7 @@
 		5C00000000000000000E0008 /* StandardCyborgFusion in Embed Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000E0012 /* StandardCyborgFusion */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		5C00000000000000000E0009 /* StandardCyborgUI in Embed Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000E0013 /* StandardCyborgUI */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		5C00000000000000000F0001 /* AprilTagC in Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000F0002 /* AprilTagC */; };
+		5C00000000000000000F0004 /* CutterFusion in Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000F0005 /* CutterFusion */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -87,6 +88,7 @@
 				5C0000000000000000000A01 /* StandardCyborgFusion in Frameworks */,
 				5C0000000000000000000A02 /* StandardCyborgUI in Frameworks */,
 				5C00000000000000000F0001 /* AprilTagC in Frameworks */,
+				5C00000000000000000F0004 /* CutterFusion in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -172,6 +174,7 @@
 				5C0000000000000000000B01 /* StandardCyborgFusion */,
 				5C0000000000000000000B02 /* StandardCyborgUI */,
 				5C00000000000000000F0002 /* AprilTagC */,
+				5C00000000000000000F0005 /* CutterFusion */,
 			);
 			productName = BarBot;
 			productReference = B01AE19E30ACBE300041765E /* BarBot.app */;
@@ -208,6 +211,7 @@
 				5C0000000000000000000D01 /* XCLocalSwiftPackageReference "../Vendor/StandardCyborgCocoa" */,
 				5C0000000000000000000D02 /* XCLocalSwiftPackageReference "../Vendor/StandardCyborgCocoa/StandardCyborgUI" */,
 				5C00000000000000000F0003 /* XCLocalSwiftPackageReference "../Vendor/AprilTag" */,
+				5C00000000000000000F0006 /* XCLocalSwiftPackageReference "../CutterFusion" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = B01AE19F30ACBE300041765E /* Products */;
@@ -564,6 +568,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../Vendor/AprilTag;
 		};
+		5C00000000000000000F0006 /* XCLocalSwiftPackageReference "../CutterFusion" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../CutterFusion;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -591,6 +599,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5C00000000000000000F0003 /* XCLocalSwiftPackageReference "../Vendor/AprilTag" */;
 			productName = AprilTagC;
+		};
+		5C00000000000000000F0005 /* CutterFusion */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5C00000000000000000F0006 /* XCLocalSwiftPackageReference "../CutterFusion" */;
+			productName = CutterFusion;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
