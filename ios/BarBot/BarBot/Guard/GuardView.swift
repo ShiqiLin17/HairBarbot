@@ -126,7 +126,7 @@ struct GuardView: View {
         } header: {
             Text("Set length")
         } footer: {
-            Text("HOME first. Shorter than now: it goes in past the length, then out, so the last move is always outward. Lengths stop 0.5 mm short of the hard stop (13.2 mm); only HOME goes to it. Sent while it's moving: it goes there next.")
+            Text("HOME first. Shorter than now: it goes in past the length, then out, so the last move is always outward. Lengths stop 0.5 mm short of the hard stop (13.2 mm); only HOME STOP goes to it. Sent while it's moving: it goes there next.")
         }
     }
 
@@ -134,7 +134,9 @@ struct GuardView: View {
 
     private var homeSection: some View {
         Section {
-            Button("Home: 1/2\" (HOME)") { link.send("HOME") }
+            Button("Home (HOME)") { link.send("HOME") }
+                .disabled(state == 4)
+            Button("Home on the hard stop (HOME STOP)") { link.send("HOME STOP") }
                 .disabled(state == 4)
             if link.guardStatus?.hallMode == true {
                 Button("Zero at the Hall trigger (ZERO)") { link.send("ZERO") }
@@ -162,7 +164,7 @@ struct GuardView: View {
         } header: {
             Text("Home")
         } footer: {
-            Text("HOME goes 1 mm out, creeps into the 1/2\" hard stop at low power, and backs off to 12.9 mm; no Hall sensor needed. If the guard doesn't move, it stops with a fault instead of pushing harder. Needed after every power-up.")
+            Text("HOME uses the Hall sensor once HHZERO is saved: it creeps in until the Hall switches on (never reaching the hard stop) and stops there (~15.1 mm). Before HHZERO is saved it homes on the hard stop instead. HOME STOP always uses the hard stop: 1 mm out, creep in at low power, back off to 12.9 mm. To save HHZERO: HOME STOP, then HH and HHZERO AUTO in the console. Needed after every power-up.")
         }
     }
 

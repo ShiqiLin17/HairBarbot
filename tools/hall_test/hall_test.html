@@ -1,0 +1,463 @@
+<!doctype html>
+<!--
+  Hall zeroing test (throwaway dev tool).
+    Any browser (Safari):  tools/hall_test/run.sh   -> serial bridge + opens http://localhost:8000/
+    Chrome/Edge only:      open this file directly and Connect (Web Serial)
+
+  The A1104 is a DIGITAL switch (open-drain, 10k pull-up): ~3.3 V = no magnet, ~0 V = south pole close.
+  There is no analog level to tune; what matters is WHERE (encoder counts / mm) it switches.
+
+  Procedure
+  1. 12 V on, Connect, HOME. Away from the magnet the Hall should read ~3300 mV, level 1.
+     If it never drops near the magnet, flip the magnet (only a south pole facing the marked side works).
+  2. Jog in/out across the switch point. Plot 2 shows the step; in and out switch at different places
+     (sensor hysteresis + ~1 mm nut slack).
+  3. Hall home: press HH once. It creeps in until the Hall switches on (never reaching the hard stop)
+     and stops there: that edge is the zero.
+  4. Zero length: right after HH, either measure the guard with calipers and "Set HHZERO", or (if you
+     HOMEd against the hard stop before HH) press "HHZERO AUTO".
+  5. Repeat HH x10. Pass: the switch-on edge spread (raw encoder counts) < ~0.05 mm (~60 counts).
+  6. Spread too big or edge in an awkward place: move the magnet / change its gap and repeat.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hall Zero Test</title>
+<style>
+  :root { --bg:#f6f6f4; --panel:#fff; --ink:#1d1d1f; --mute:#6b6b70; --line:#dcdcd8;
+          --a:#2f6fdb; --b:#e08a1e; --c:#2a9d6f; --stop:#d32f2f; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.4 -apple-system, system-ui, sans-serif; }
+  header { padding:10px 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  main { display:grid; grid-template-columns: 340px 1fr; gap:12px; padding:12px 16px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin-bottom:12px; }
+  section h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); margin:0 0 8px; }
+  button { font:inherit; padding:5px 10px; border:1px solid var(--line); border-radius:6px; background:#fafafa; cursor:pointer; }
+  button:hover { background:#eee; } button:disabled { opacity:.45; cursor:default; }
+  button.stop { background:var(--stop); color:#fff; border-color:var(--stop); font-weight:600; }
+  input { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:6px; width:80px; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin:4px 0; }
+  .grid { display:grid; grid-template-columns: auto 1fr; gap:2px 10px; font-variant-numeric: tabular-nums; }
+  .grid b { font-weight:600; }
+  .big { font-size:22px; font-weight:600; font-variant-numeric: tabular-nums; }
+  canvas { width:100%; height:240px; display:block; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  #console { height:160px; overflow:auto; font:12px ui-monospace, Menlo, monospace; background:#fafafa; border:1px solid var(--line); border-radius:6px; padding:4px 6px; white-space:pre-wrap; }
+  table { border-collapse:collapse; width:100%; font-variant-numeric: tabular-nums; font-size:13px; }
+  th, td { text-align:right; padding:2px 6px; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  .edgelog { max-height:200px; overflow:auto; }
+  .note { color:var(--mute); font-size:12px; }
+  .lvl0 { color:var(--c); font-weight:600; } .lvl1 { color:var(--mute); }
+  .legend span { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 4px 0 10px; vertical-align:middle; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hall zero test</h1>
+  <button id="connect">Connect</button>
+  <span id="connState" class="note">not connected</span>
+  <button class="stop" id="stop">STOP</button>
+  <button data-cmd="R">R (clear fault)</button>
+  <span class="note" id="hint"></span>
+</header>
+<main>
+<div>
+  <section>
+    <h2>Live</h2>
+    <div class="big"><span id="vMv">–</span> mV &nbsp; <span id="vLvl">–</span></div>
+    <div class="grid">
+      <span>Guard</span><b id="vMm">–</b>
+      <span>Target</span><b id="vTgt">–</b>
+      <span>Counts</span><b id="vCnt">–</b>
+      <span>State / step</span><b id="vState">–</b>
+      <span>Power</span><b id="vPwm">–</b>
+      <span>Hall mode</span><b id="vHm">–</b>
+    </div>
+  </section>
+  <section>
+    <h2>Motion</h2>
+    <div class="row"><button data-cmd="HOME">HOME</button>
+      <input id="lmm" value="20" type="number" step="0.1"> mm <button id="goL">L</button></div>
+    <div class="row note">Jog (MOVE, + = out / longer). Needs HOME first.</div>
+    <div class="row" id="jogIn"></div>
+    <div class="row" id="jogOut"></div>
+  </section>
+  <section>
+    <h2>Hall home (HH)</h2>
+    <div class="row"><button id="hhOnce">HH once</button>
+      Repeat <input id="runs" type="number" value="10" min="1" max="50"> ×
+      <button id="hhRepeat">Run</button><button id="hhAbort" disabled>Abort</button></div>
+    <div class="row">Out between runs <input id="outMm" type="number" value="3" step="0.5"> mm
+      <span class="note">(so every run approaches from outside)</span></div>
+    <div id="hhState" class="note"></div>
+  </section>
+  <section>
+    <h2>Zero length (HHZERO)</h2>
+    <div class="note">Right after HH, before anything else moves the guard.</div>
+    <div class="row">Caliper length now <input id="calLen" type="number" step="0.01"> mm
+      <button id="setZero">Set HHZERO</button></div>
+    <div class="row"><button id="autoZero">HHZERO AUTO</button>
+      <span class="note">(only if HOMEd against the hard stop before this HH)</span></div>
+    <div class="row"><button data-cmd="HHZERO">Show saved</button><button id="clearZero">Forget</button></div>
+    <div id="zeroOut" class="note"></div>
+  </section>
+  <section>
+    <h2>Console</h2>
+    <div id="console"></div>
+    <div class="row"><input id="cmd" style="flex:1" placeholder="command, e.g. HALL"><button id="send">Send</button></div>
+    <div class="row"><label><input type="checkbox" id="showStream" style="width:auto"> show ST/GS/EX/HR lines</label></div>
+  </section>
+</div>
+<div>
+  <section>
+    <h2>Plot 1: Hall vs time (last 15 s)</h2>
+    <canvas id="pTime"></canvas>
+  </section>
+  <section>
+    <h2>Plot 2: Hall vs guard position</h2>
+    <div class="row legend note"><span style="background:var(--a)"></span>moving in
+      <span style="background:var(--b)"></span>moving out
+      <span style="background:var(--c)"></span>edge (dashed = falling, solid = rising)
+      &nbsp; <button id="clearPlot">Clear</button> <button id="exportCsv">Export CSV</button></div>
+    <canvas id="pPos"></canvas>
+  </section>
+  <section>
+    <h2>Hall home runs</h2>
+    <div id="hhStats" style="margin-bottom:6px"></div>
+    <div class="row"><button id="clearHH">Clear runs</button></div>
+    <div class="edgelog"><table id="hhTable"><thead><tr><th>#</th><th>time</th><th>edge counts</th><th>edge mm</th></tr></thead><tbody></tbody></table></div>
+  </section>
+  <section>
+    <h2>Edges</h2>
+    <table id="stats"><thead><tr><th>Edge</th><th>n</th><th>mean mm</th><th>std mm</th><th>min–max mm</th><th>mean counts</th><th>std counts</th><th>range counts</th></tr></thead><tbody></tbody></table>
+    <div id="hyst" class="note" style="margin:6px 0"></div>
+    <div class="row"><button id="clearEdges">Clear edges</button></div>
+    <div class="edgelog"><table id="edges"><thead><tr><th>#</th><th>time</th><th>edge</th><th>travel</th><th>counts</th><th>mm</th><th>pwm</th></tr></thead><tbody></tbody></table></div>
+  </section>
+</div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const SOFT_MIN = 13.25;
+let port = null, writer = null, reading = false, bridge = false, es = null;
+const live = { mv: NaN, lvl: -1, mm: NaN, tgt: NaN, cnt: NaN, state: "", step: "", pwm: 0, hm: "" };
+const samples = [];   // {t, cnt, mm, mv, lvl, dir}
+const edges = [];     // {t, cnt, mm, lvl, pwm, dir}
+let lastCnt = null, lastDir = 0;
+const waiters = [];   // {test(line) -> bool, resolve}
+
+// ---------------- serial
+async function connectBridge() {
+  try {
+    const r = await fetch("/bridge", { cache: "no-store" });
+    if (!r.ok) return false;
+    const info = await r.json();
+    if (es) es.close();
+    es = new EventSource("/events");
+    es.onmessage = e => onLine(e.data);
+    es.onopen = () => { $("connState").textContent = "connected via bridge (" + info.port + ")"; };
+    es.onerror = () => { $("connState").textContent = "bridge lost: is run.sh still running?"; };
+    bridge = true;
+    setTimeout(() => { send("V 0"); send("HALLLOG 1"); send("STATUS"); }, 300);
+    return true;
+  } catch (e) { return false; }
+}
+if (location.protocol.startsWith("http")) connectBridge();   // auto-connect when served by bridge.py
+$("connect").onclick = async () => {
+  if (location.protocol.startsWith("http") && await connectBridge()) return;
+  if (!("serial" in navigator)) { alert("Start tools/hall_test/run.sh and open http://localhost:8000/ (works in Safari), or use Chrome/Edge."); return; }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    $("connState").textContent = "connected";
+    readLoop();
+    setTimeout(() => { send("V 0"); send("HALLLOG 1"); send("STATUS"); }, 300);
+  } catch (e) { log("! " + e.message); }
+};
+async function readLoop() {
+  reading = true;
+  const dec = new TextDecoder();
+  let buf = "";
+  while (port && port.readable && reading) {
+    const reader = port.readable.getReader();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, i).replace(/\r$/, "");
+          buf = buf.slice(i + 1);
+          if (line) onLine(line);
+        }
+      }
+    } catch (e) { log("! read: " + e.message); }
+    finally { reader.releaseLock(); }
+  }
+  $("connState").textContent = "disconnected";
+}
+async function send(cmd) {
+  if (bridge) {
+    log("> " + cmd);
+    try { await fetch("/send", { method: "POST", body: cmd }); } catch (e) { log("! send: " + e.message); }
+    return;
+  }
+  if (!writer) { log("! not connected"); return; }
+  log("> " + cmd);
+  await writer.write(new TextEncoder().encode(cmd + "\n"));
+}
+function waitFor(test, ms) {
+  return new Promise((resolve, reject) => {
+    const w = { test, resolve };
+    waiters.push(w);
+    setTimeout(() => { const i = waiters.indexOf(w); if (i >= 0) { waiters.splice(i, 1); reject(new Error("timeout")); } }, ms);
+  });
+}
+
+// ---------------- incoming lines
+function onLine(line) {
+  const p = line.split(" ");
+  const k = p[0];
+  for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].test(line)) { waiters[i].resolve(line); waiters.splice(i, 1); }
+  const stream = ["ST", "GS", "EX", "HR", "IM"].includes(k);
+  if (!stream || $("showStream").checked) log(line);
+  if (k === "ST" && p.length >= 10) {
+    live.mm = +p[6]; live.tgt = +p[7];
+    live.state = ({ 0: "NOT_HOMED", 1: "BUSY", 2: "READY", 4: "FAULT" })[p[8]] || p[8];
+  } else if (k === "GS" && p.length >= 7) {
+    live.step = p[1]; live.hm = p[6] === "1" ? "ON" : "off"; live.cpm = +p[5];
+  } else if (k === "EX" && p.length >= 3) {
+    live.pwm = +p[2];
+  } else if (k === "HR" && p.length >= 6) {
+    const s = { t: +p[1], cnt: +p[2], mm: +p[3], mv: +p[4], lvl: +p[5] };
+    if (lastCnt !== null && s.cnt !== lastCnt) lastDir = s.cnt > lastCnt ? 1 : -1;
+    s.dir = (lastCnt !== null && s.cnt !== lastCnt) ? lastDir : 0;
+    lastCnt = s.cnt;
+    samples.push(s); if (samples.length > 30000) samples.splice(0, 5000);
+    live.mv = s.mv; live.lvl = s.lvl; live.cnt = s.cnt;
+  } else if (k === "HH" && p.length >= 3) {
+    hhRuns.push({ t: new Date(), inC: +p[1], inMm: +p[2] });
+    renderHH();
+  } else if (k === "OK" && p[1] === "HHZERO") {
+    $("zeroOut").textContent = line;
+  } else if (k === "HE" && p.length >= 5) {
+    const pwm = +p[4];
+    const e = { t: new Date(), cnt: +p[1], mm: +p[2], lvl: +p[3], pwm,
+                dir: pwm > 0 ? 1 : pwm < 0 ? -1 : lastDir };
+    edges.push(e);
+    renderEdges();
+  }
+}
+
+// ---------------- UI
+function log(s) {
+  const c = $("console");
+  c.textContent += s + "\n";
+  if (c.textContent.length > 40000) c.textContent = c.textContent.slice(-30000);
+  c.scrollTop = c.scrollHeight;
+}
+document.querySelectorAll("[data-cmd]").forEach(b => b.onclick = () => send(b.dataset.cmd));
+$("stop").onclick = () => { hhAbortFlag = true; send("STOP"); };
+$("goL").onclick = () => send("L " + $("lmm").value);
+$("send").onclick = () => { const v = $("cmd").value.trim(); if (v) send(v); $("cmd").value = ""; };
+$("cmd").onkeydown = e => { if (e.key === "Enter") $("send").click(); };
+const JOGS = [1, 0.5, 0.1, 0.05, 0.02];
+for (const j of JOGS) {
+  const b = document.createElement("button"); b.textContent = "−" + j; b.className = "jog";
+  b.onclick = () => send("MOVE -" + j); $("jogIn").appendChild(b);
+}
+for (const j of JOGS.slice().reverse()) {
+  const b = document.createElement("button"); b.textContent = "+" + j; b.className = "jog";
+  b.onclick = () => send("MOVE " + j); $("jogOut").appendChild(b);
+}
+$("clearPlot").onclick = () => { samples.length = 0; };
+$("clearEdges").onclick = () => { edges.length = 0; renderEdges(); };
+
+function edgeName(e) { return e.lvl === 0 ? "falling (magnet on)" : "rising (magnet off)"; }
+function dirName(d) { return d > 0 ? "out" : d < 0 ? "in" : "?"; }
+function stats(a) {
+  const n = a.length, mean = a.reduce((x, y) => x + y, 0) / n;
+  const sd = n > 1 ? Math.sqrt(a.reduce((x, y) => x + (y - mean) ** 2, 0) / (n - 1)) : 0;
+  return { n, mean, sd, min: Math.min(...a), max: Math.max(...a) };
+}
+function groups() {
+  const g = {};
+  for (const e of edges) { const key = (e.lvl === 0 ? "falling" : "rising") + ", moving " + dirName(e.dir); (g[key] ||= []).push(e); }
+  return g;
+}
+function renderEdges() {
+  const tb = $("edges").tBodies[0];
+  tb.innerHTML = edges.slice().reverse().map((e, i) =>
+    `<tr><td>${edges.length - i}</td><td>${e.t.toLocaleTimeString()}</td><td class="lvl${e.lvl}">${edgeName(e)}</td>` +
+    `<td>${dirName(e.dir)}</td><td>${e.cnt}</td><td>${e.mm.toFixed(3)}</td><td>${e.pwm}</td></tr>`).join("");
+  const g = groups(), st = $("stats").tBodies[0];
+  st.innerHTML = Object.entries(g).map(([k, a]) => {
+    const m = stats(a.map(e => e.mm)), c = stats(a.map(e => e.cnt));
+    return `<tr><td>${k}</td><td>${m.n}</td><td>${m.mean.toFixed(3)}</td><td>${m.sd.toFixed(3)}</td>` +
+      `<td>${m.min.toFixed(3)}–${m.max.toFixed(3)}</td><td>${c.mean.toFixed(0)}</td><td>${c.sd.toFixed(1)}</td><td>${c.max - c.min}</td></tr>`;
+  }).join("");
+  const f = g["falling, moving in"], r = g["rising, moving out"];
+  if (f && r) {
+    const fm = stats(f.map(e => e.mm)).mean, rm = stats(r.map(e => e.mm)).mean;
+    const rs = stats(r.map(e => e.mm));
+    $("hyst").textContent = `In→out difference (hysteresis + slack): ${(rm - fm).toFixed(3)} mm. ` +
+      `Outward edge spread (max−min): ${(rs.max - rs.min).toFixed(3)} mm over ${rs.n} → ` +
+      (rs.n >= 5 ? (rs.max - rs.min < 0.05 ? "PASS (< 0.05 mm)" : "too big (target < 0.05 mm)") : "need ≥ 5 passes");
+  } else $("hyst").textContent = "";
+}
+
+// ---------------- Hall home
+const hhRuns = [];   // {t, inC, inMm}: the switch-on edge per run
+let hhAbortFlag = false;
+function renderHH() {
+  const cpm = live.cpm || 1178;
+  const tb = $("hhTable").tBodies[0];
+  tb.innerHTML = hhRuns.slice().reverse().map((r, i) =>
+    `<tr><td>${hhRuns.length - i}</td><td>${r.t.toLocaleTimeString()}</td><td>${r.inC}</td><td>${r.inMm.toFixed(3)}</td></tr>`).join("");
+  if (hhRuns.length < 2) { $("hhStats").textContent = hhRuns.length ? "1 run: need at least 2 to see the spread" : ""; return; }
+  const si = stats(hhRuns.map(r => r.inC));
+  const spread = (si.max - si.min) / cpm;
+  $("hhStats").innerHTML =
+    `<b>Switch-on edge (the zero)</b>: spread ${si.max - si.min} counts = ${spread.toFixed(3)} mm, std ${(si.sd / cpm).toFixed(3)} mm ` +
+    `→ <b>${hhRuns.length >= 5 ? (spread < 0.05 ? "PASS (< 0.05 mm)" : "too big (target < 0.05 mm)") : "need ≥ 5 runs"}</b>` +
+    `<br><span class="note">Spread uses raw encoder counts, so it doesn't depend on HH re-basing the position.</span>`;
+}
+async function waitOk(cmd, okRe, ms) {
+  const p = waitFor(l => okRe.test(l) || /^(ERR|FAULT)/.test(l), ms);
+  await send(cmd);
+  const r = await p;
+  if (!okRe.test(r)) throw new Error(r);
+  return r;
+}
+async function hhOnce() {
+  const done = waitFor(l => /^(DONE|FAULT)/.test(l), 90000);
+  done.catch(() => {});
+  await waitOk("HH", /^HH /, 90000);
+  const d = await done;
+  if (d.startsWith("FAULT")) throw new Error(d);
+  await new Promise(res => setTimeout(res, 200));
+}
+function setBusy(b) {
+  $("hhOnce").disabled = $("hhRepeat").disabled = b; $("hhAbort").disabled = !b;
+  document.querySelectorAll(".jog").forEach(x => x.disabled = b);
+}
+$("hhOnce").onclick = async () => {
+  setBusy(true); $("hhState").textContent = "HH running...";
+  try { await hhOnce(); $("hhState").textContent = "done"; }
+  catch (e) { $("hhState").textContent = "stopped: " + e.message; }
+  finally { setBusy(false); }
+};
+$("hhRepeat").onclick = async () => {
+  const n = parseInt($("runs").value, 10), out = parseFloat($("outMm").value) || 0;
+  hhAbortFlag = false; setBusy(true);
+  try {
+    for (let i = 1; i <= n && !hhAbortFlag; i++) {
+      if (out > 0 && live.state === "READY") {
+        $("hhState").textContent = `run ${i}/${n}: out ${out} mm`;
+        await waitOk("MOVE " + out, /^MOVED/, 20000);
+        await new Promise(res => setTimeout(res, 200));
+      }
+      if (hhAbortFlag) break;
+      $("hhState").textContent = `run ${i}/${n}: HH`;
+      await hhOnce();
+    }
+    $("hhState").textContent = hhAbortFlag ? "aborted" : `done: ${n} runs`;
+  } catch (e) { $("hhState").textContent = "stopped: " + e.message; }
+  finally { setBusy(false); }
+};
+$("hhAbort").onclick = () => { hhAbortFlag = true; $("hhState").textContent = "aborting after this step..."; };
+$("clearHH").onclick = () => { hhRuns.length = 0; renderHH(); };
+$("setZero").onclick = () => {
+  const v = parseFloat($("calLen").value);
+  if (!isFinite(v)) { alert("Type the caliper length first."); return; }
+  send("HHZERO " + v.toFixed(3));
+};
+$("autoZero").onclick = () => send("HHZERO AUTO");
+$("clearZero").onclick = () => { if (confirm("Forget the saved HHZERO?")) send("HHZERO 0"); };
+
+// ---------------- CSV
+$("exportCsv").onclick = () => {
+  let s = "kind,board_ms_or_time,counts,mm,hall_mv,level,dir_or_pwm\n";
+  for (const x of samples) s += `HR,${x.t},${x.cnt},${x.mm},${x.mv},${x.lvl},${x.dir}\n`;
+  for (const e of edges) s += `HE,${e.t.toISOString()},${e.cnt},${e.mm},,${e.lvl},${e.pwm}\n`;
+  s += "\nkind,time,edge_counts,edge_mm\n";
+  for (const r of hhRuns) s += `HH,${r.t.toISOString()},${r.inC},${r.inMm}\n`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([s], { type: "text/csv" }));
+  a.download = "hall_test_" + new Date().toISOString().replace(/[:.]/g, "-") + ".csv";
+  a.click();
+};
+
+// ---------------- plots
+function setupCanvas(c) {
+  const r = c.getBoundingClientRect(), d = devicePixelRatio || 1;
+  if (c.width !== Math.round(r.width * d)) { c.width = Math.round(r.width * d); c.height = Math.round(r.height * d); }
+  const g = c.getContext("2d"); g.setTransform(d, 0, 0, d, 0, 0);
+  return { g, w: r.width, h: r.height };
+}
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function axes(g, w, h, x0, x1, xl, fmt) {
+  const L = 46, R = 8, T = 8, B = 24;
+  g.clearRect(0, 0, w, h);
+  g.strokeStyle = "#e6e6e2"; g.fillStyle = "#6b6b70"; g.font = "11px system-ui"; g.lineWidth = 1;
+  for (const mv of [0, 1000, 2000, 3000]) {
+    const y = T + (1 - mv / 3500) * (h - T - B);
+    g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke(); g.fillText(mv, 4, y + 4);
+  }
+  const ticks = 6;
+  for (let i = 0; i <= ticks; i++) {
+    const v = x0 + (x1 - x0) * i / ticks, x = L + (w - L - R) * i / ticks;
+    g.fillText(fmt(v), x - 14, h - 8);
+  }
+  g.fillText(xl, w - R - 60, h - 8 - 12);
+  return { X: v => L + (v - x0) / (x1 - x0 || 1) * (w - L - R), Y: mv => T + (1 - mv / 3500) * (h - T - B) };
+}
+function draw() {
+  // time plot
+  { const { g, w, h } = setupCanvas($("pTime"));
+    const tEnd = samples.length ? samples[samples.length - 1].t : 15000, t0 = tEnd - 15000;
+    const { X, Y } = axes(g, w, h, -15, 0, "s", v => v.toFixed(0));
+    g.strokeStyle = css("--a"); g.lineWidth = 1.5; g.beginPath(); let first = true;
+    for (const s of samples) if (s.t >= t0) { const x = X((s.t - tEnd) / 1000), y = Y(s.mv); first ? g.moveTo(x, y) : g.lineTo(x, y); first = false; }
+    g.stroke(); }
+  // position plot
+  { const { g, w, h } = setupCanvas($("pPos"));
+    let lo = Infinity, hi = -Infinity;
+    for (const s of samples) { if (s.mm < lo) lo = s.mm; if (s.mm > hi) hi = s.mm; }
+    for (const e of edges) { if (e.mm < lo) lo = e.mm; if (e.mm > hi) hi = e.mm; }
+    if (!isFinite(lo)) { lo = 12.7; hi = 20; }
+    const pad = Math.max(0.1, (hi - lo) * 0.05); lo -= pad; hi += pad;
+    const { X, Y } = axes(g, w, h, lo, hi, "guard mm", v => v.toFixed(2));
+    for (const s of samples) {
+      if (!s.dir) continue;
+      g.fillStyle = s.dir > 0 ? css("--b") : css("--a");
+      g.fillRect(X(s.mm) - 1.5, Y(s.mv) - 1.5, 3, 3);
+    }
+    g.strokeStyle = css("--c"); g.lineWidth = 1;
+    for (const e of edges) {
+      g.setLineDash(e.lvl === 0 ? [4, 3] : []);
+      g.beginPath(); g.moveTo(X(e.mm), 8); g.lineTo(X(e.mm), h - 24); g.stroke();
+    }
+    g.setLineDash([]); }
+  // readouts
+  $("vMv").textContent = isFinite(live.mv) ? live.mv.toFixed(0) : "–";
+  $("vLvl").innerHTML = live.lvl === 0 ? '<span class="lvl0">MAGNET</span>' : live.lvl === 1 ? '<span class="lvl1">no magnet</span>' : "?";
+  $("vMm").textContent = isFinite(live.mm) ? live.mm.toFixed(3) + " mm" : "–";
+  $("vTgt").textContent = isFinite(live.tgt) ? live.tgt.toFixed(2) + " mm" : "–";
+  $("vCnt").textContent = isFinite(live.cnt) ? live.cnt : "–";
+  $("vState").textContent = live.state + " / " + live.step;
+  $("vPwm").textContent = live.pwm + " %";
+  $("vHm").textContent = live.hm;
+  $("hint").textContent = samples.length ? "" : (writer || bridge ? "waiting for HR lines (flashed the HALLLOG firmware?)" : "");
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>

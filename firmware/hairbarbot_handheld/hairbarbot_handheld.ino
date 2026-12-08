@@ -27,14 +27,28 @@
         shorter than now -> in to 1 mm short of it (never below 13.2 mm), then out to it
         not homed yet    -> ERR: send HOME first
     Lengths never go nearer the hard stop than 13.2 mm (SOFT_MIN_MM): driving a stalled motor into the
-    stop jams the screw. Only HOME touches the stop, and only when asked: it goes 1 mm out (so it always
-    has room), creeps in at 35% until the encoder stops for 100 ms (it must have moved >= 0.2 mm, else
-    FAULT HOME_NO_MOTION), calls that 12.7 mm, and backs off to 12.9 mm. Stuck = FAULT, never a harder push.
+    stop jams the screw. HOME uses the Hall sensor once HHZERO is saved (HALL HOME below) and never
+    touches the stop. Only HOME STOP (or HOME before HHZERO is saved) touches it: it goes 1 mm out (so it
+    always has room), creeps in at 35% until the encoder stops for 100 ms (it must have moved >= 0.2 mm,
+    else FAULT HOME_NO_MOTION), calls that 12.7 mm, and backs off to 12.9 mm. Stuck = FAULT, never a harder push.
     The guard length reported is the motor position minus the slack (BACKLASH, mm, default 0) while
     the nut pushes outward, so a measured slack can be compensated without the Hall sensor.
     Encoder: N20 30:1, 7 pulses per motor turn, every edge counted (4x) = 844 counts per screw turn,
     0.716 mm per screw turn = ~1178 counts per mm (measured Dec 7 with calipers).
     At power-up the guard is assumed to be at 1/2"; "homed" stays off until HOME (or H 1) confirms it.
+  HALL INNER LIMIT: whenever the Hall sees the magnet, inward drive is refused, and a move that's going
+    in brakes on the loop pass the Hall switches on ("EVT HALL_LIMIT <mm>"). Lengths/MOVE/D included.
+    Only HOME STOP, HALLCAL and manual homing jogs may go past it (they go to the hard stop on purpose).
+  HALL HOME (HOME once HHZERO is saved; HH = the same, always)
+    The magnet is placed so the A1104 switches ON (output low) ~15.1 mm, before the hard stop. HH:
+      0. if the Hall already sees the magnet: out until it lets go, plus 0.5 mm
+      1. IN: fast (IN_PCT) while more than 1.5 mm outside the known switch point, then creep (HH_PCT),
+         until the Hall switches on = the ZERO -> brake on that loop pass and STAY there
+         (never touches the hard stop; the nut is loaded inward, so set BACKLASH for outward lengths)
+      3. if HHZERO is saved: the guard is HHZERO mm at that edge (+ the coast) -> homed
+    Safety: homed and below 13.4 mm without the Hall switching = FAULT HH_NO_MAGNET; not homed, the
+    stall guard faults at the hard stop (35-40% power, like HOME). Step 0 not letting go within 6 mm = FAULT.
+    Prints "HH <edge counts> <edge mm>" (mm in the position before HH).
   Rev 3 has no E-stop, no trigger, no clipper or vacuum relay, and no rolled-distance encoder.
   The older stepper and roller versions of this file are in the git history.
 
@@ -52,8 +66,14 @@
       LI <inches>     length in inches: 1 1/4, 1-1/4, 1.25, 3/4
       G <mm>          same as L, for programs that re-send it often: acts only when it differs from
                       the target by 0.5 mm or more (out-of-range values are clamped, no ERR)
-      H | HOME        home (see above): ends 0.2 mm off the 1/2" hard stop, at 12.9 mm
+      H | HOME        home: the Hall routine (HH) if HHZERO is saved, stops where the Hall switches on
+                      (~15.1 mm). Without HHZERO: the hard stop, ends at 12.9 mm
+      H S | HOME STOP the old hard-stop home, always (needed once for HHZERO AUTO)
       ZERO            Hall mode only: zero at the Hall trigger and stop there
+      HH              Hall home (see HALL HOME above)
+      HHZERO <mm>     right after HH: the guard's caliper length NOW -> saved as the length at the edge
+      HHZERO AUTO     right after HH from a HOME STOP'd position: save the edge length the stop gave
+      HHZERO 0        forget it.  HHZERO alone: print it
       MOVE <mm>       motor test: move by this much from here (+ = longer), encoder only, no zeroing.
                       Answers "MOVED <asked> <encoder mm>". Needs homed.
       S | STOP        stop now: motor off, FAULT          R  clear the fault
@@ -75,6 +95,7 @@
                        them plus ST; lines that don't fit are skipped, never waited for)
     Info
       STATUS | ?       everything in one block       HALL  Hall reading now
+      HALLLOG 1|0      Hall test lines (off at start): HE on every switch edge, HR at 50 Hz
       P                heartbeat (does nothing)      STREAM 1/0  accepted (always streaming)
   Board -> PC/phone
     ST qw qx qy qz rolled guard target state flags        (50 Hz)
@@ -86,7 +107,8 @@
                 trigger since the last length change
                 (2 clipper, 4 vacuum, 8 E-stop OK, 16 roller encoder, 64 trigger, 128 permit: always 0)
     GS step hall_mV zeroed trigLen cpm hallMode backlash  (10 Hz)
-       step = IDLE HOMING ZERO_IN ZERO_OUT MOVING SCAN_HOME SCAN_OUT TEST BACKOFF MANUAL (manual homing) FAULT
+       step = IDLE HOMING ZERO_IN ZERO_OUT MOVING SCAN_HOME SCAN_OUT TEST BACKOFF HH_CLEAR HH_IN
+              MANUAL (manual homing) FAULT
     EX counts pwm fsr1 fsr2 fsr3                         (10 Hz)
        counts = motor encoder count, pwm = motor power % now, fsr = raw 0..4095
     IM t_us qw qx qy qz ax ay az lx ly lz gx gy gz cal   (~100 Hz, one per new sensor sample;
@@ -98,6 +120,8 @@
        gx..gz   = turn rate, raw: 16 = 1 deg/s
        cal      = calibration status byte: bits 7-6 system, 5-4 gyro, 3-2 accel, 1-0 mag (3 = done)
        Over Bluetooth two IM lines usually share one notification (sent at least every 15 ms).
+    HE counts mm level pwm      (HALLLOG 1: the moment the Hall output switches; level 1 = no magnet)
+    HR ms counts mm hall_mV level  (HALLLOG 1: 50 Hz raw trace)
     EVT CHANGING <from> <to> | EVT HOMING | EVT HOME <mm> | EVT ZEROING | EVT ZEROED <mm>
       | EVT MOVING <mm> | EVT DONE <mm>
     MOVED <asked> <moved> | OK <text> | DONE | HOMED | ERR <text> | FAULT <reason> | HALL ...
@@ -120,7 +144,7 @@
          encoder moves opposite to the power     -> motor off, FAULT WRONG_WAY (encoder/motor direction
                                                     mismatch: without this the controller runs away)
          one step takes longer than 20 s         -> motor off, FAULT MOVE_TIMEOUT
-    3. Lengths are limited to 13.2..44.45 mm; only HOME touches the hard stop, gently. Jogs max 10 mm.
+    3. Lengths are limited to 13.2..44.45 mm; only HOME STOP touches the hard stop, gently. Jogs max 10 mm.
     4. The motor never moves on its own at power-up.
 */
 
@@ -170,6 +194,11 @@ const float HOME_RUNUP_MM = 1.0;       // HOME first goes this far off the stop,
 const float HOME_MIN_TRAVEL_MM = 0.2;  // ...and must move at least this much on the way in, or it faults
 const float HOME_BACKOFF_MM = 0.2;     // then backs off the stop (ends at 12.9 mm) so the screw isn't left jammed
 const float BACKOFF_PCT = 45.0;        // back-off power (stuck = FAULT STALL, never a harder kick)
+const float HH_PCT = 40.0;             // HH: creep power both ways across the Hall edge
+const float HH_FLOOR_MM = GUARD_MIN + 0.7;   // HH (homed): below this without the Hall switching = FAULT
+const float HH_APPROACH_MM = 1.5;      // HH: fast to this far outside the known switch point, then creep
+const float HH_CLEAR_MM = 0.5;         // HH: started on the magnet: out this far past the release
+const float HH_MAX_OUT_MM = 6.0;       // HH: no release within this much outward travel = FAULT
 const float PRE_IN_MM = 1.0;           // no-Hall mode: a shorter length goes this far past, then out
 const float SCAN_TRAVEL_MM = 20.0;     // Hall scan: motor travel (more than the slack + the magnet's range)
 const float MIN_HALL_RANGE_MV = 150.0; // home vs far must differ at least this much
@@ -202,6 +231,22 @@ bool braking = false;
 unsigned long brakeUntil = 0;          // braking (settling) until this time
 unsigned long testUntil = 0;           // motor test (D) running until this time
 unsigned long lastStatusMs = 0, lastExtraMs = 0, lastControlMs = 0, lastImuMs = 0;
+bool hallLog = false;                  // HALLLOG 1: HE / HR test lines
+int hallLevel = -1;                    // A1104 output as a digital level (1 = high = no magnet), -1 = unknown
+long hallEdgeC = 0;                    // encoder count at the last level change (caught every loop pass)
+uint32_t hallEdgeSeq = 0;              // +1 per level change
+float hhZero = NAN;                    // saved: guard length where the Hall switches on (moving in)
+float hhIn = NAN;                      // saved: where it switches on moving in (for the fast approach)
+bool hhValid = false;                  // an HH just finished and nothing has moved the guard since
+bool hhWasHomed = false;
+long hhInC = 0;
+float hhInGuardOld = 0;                // edge length in the position HH started from
+uint32_t hhSeq0 = 0;                   // hallEdgeSeq when the step began
+long hhMarkC = 0;
+bool hhMarkSet = false;
+unsigned long lastHallRawMs = 0;
+const float HALL_LOW_MV = 1000, HALL_HIGH_MV = 2300;   // Schmitt thresholds for the level
+const unsigned long HALL_RAW_MS = 20;
 unsigned long windowStartMs = 0;       // motion guard window (see controlMotor)
 long windowCounts = 0;
 int windowSign = 0;                    // sign of the motor power during this window
@@ -222,8 +267,9 @@ struct GuardSettings {
 
 // Moves run as a short list of steps, one at a time, from the 5 ms control tick.
 enum Step : uint8_t { STEP_IDLE, STEP_HOMING, STEP_ZERO_IN, STEP_ZERO_OUT, STEP_MOVING, STEP_SCAN_HOME,
-                      STEP_SCAN_OUT, STEP_TEST, STEP_BACKOFF };
-const char* STEP_NAME[] = {"IDLE", "HOMING", "ZERO_IN", "ZERO_OUT", "MOVING", "SCAN_HOME", "SCAN_OUT", "TEST", "BACKOFF"};
+                      STEP_SCAN_OUT, STEP_TEST, STEP_BACKOFF, STEP_HH_CLEAR, STEP_HH_IN };
+const char* STEP_NAME[] = {"IDLE", "HOMING", "ZERO_IN", "ZERO_OUT", "MOVING", "SCAN_HOME", "SCAN_OUT", "TEST", "BACKOFF",
+                           "HH_CLEAR", "HH_IN"};
 enum Job : uint8_t { JOB_NONE, JOB_LENGTH, JOB_ZERO, JOB_SCAN, JOB_MOVE, JOB_JOG };
 struct Stage { Step step; float target; };
 Stage plan[4];
@@ -326,9 +372,16 @@ void replyf(const char* fmt, ...) {
 }
 
 // ---------------------------------------------------------------- Motor
+// HALL INNER LIMIT: while the Hall sees the magnet, nothing drives the guard in, except the routines
+// that go to the hard stop on purpose (HOME STOP, HALLCAL's home, manual homing jogs).
+bool hallLimitOn() {
+  return hallLevel == 0 && step != STEP_HOMING && step != STEP_SCAN_HOME && job != JOB_JOG && !manualHoming;
+}
+
 // power in %, + = guard out (longer). 0 = off (both inputs low = coast).
 void setMotor(float power) {
   power = clampf(power, -100, 100);
+  if (power < 0 && hallLimitOn()) power = 0;          // Hall inner limit
   pwmNow = power;
   braking = false;
   float p = power * MOTOR_DIR;
@@ -361,6 +414,7 @@ void motorOff() {
 
 void fault(const char* why) {
   motorOff();
+  hhValid = false;
   zeroed = false;
   manualHoming = false;
   pendingMm = NAN;
@@ -391,12 +445,45 @@ float hallFrac(float mv) {
   return (mv - gcfg.hallFar) / range;
 }
 
+// One fast ADC read per loop pass (digitalRead can refuse a pin analogRead has used): tracks the
+// A1104 level and the encoder count at each change (HH uses it). HALLLOG 1 also prints HE / HR.
+void pollHall() {
+  int mv = analogReadMilliVolts(PIN_HALL);
+  int lvl = hallLevel;
+  if (mv < HALL_LOW_MV) lvl = 0;
+  else if (mv > HALL_HIGH_MV) lvl = 1;
+  if (lvl != hallLevel) {
+    bool first = hallLevel < 0;
+    hallLevel = lvl;
+    if (!first && lvl >= 0) {
+      hallEdgeC = counts();
+      hallEdgeSeq++;
+      if (hallLog) replyf("HE %ld %.3f %d %.0f", hallEdgeC, lengthMm(), lvl, pwmNow);
+    }
+  }
+  // Hall inner limit: driving in and the Hall just switched on -> brake on this loop pass, not the next tick.
+  // HH_IN and MOVING finish their step after the brake (runStep); a D test ends.
+  if (pwmNow < 0 && hallLimitOn()) {
+    brakeNow();
+    if (step == STEP_TEST) testUntil = millis();
+    if (step != STEP_HH_IN) replyf("EVT HALL_LIMIT %.2f (stopped moving in: the Hall sees the magnet)", lengthMm());
+  }
+  if (!hallLog) return;
+  unsigned long now = millis();
+  if (now - lastHallRawMs >= HALL_RAW_MS) {
+    lastHallRawMs = now;
+    replyf("HR %lu %ld %.3f %d %d", now, counts(), lengthMm(), mv, hallLevel);
+  }
+}
+
 // ---------------------------------------------------------------- Saved guard settings
 void saveGuard() {
   guardPrefs.putBytes("cfg", &gcfg, sizeof(gcfg));
 }
 void loadGuard() {
   if (guardPrefs.getBytesLength("cfg") == sizeof(gcfg)) guardPrefs.getBytes("cfg", &gcfg, sizeof(gcfg));
+  hhZero = guardPrefs.getFloat("hhZero", NAN);      // own keys: changing gcfg's size would reset it
+  hhIn = guardPrefs.getFloat("hhIn", NAN);
 }
 
 // ---------------------------------------------------------------- Moves, step by step
@@ -417,10 +504,13 @@ void beginStage() {
   scanWaitUntil = 0;
   homeStartC = homeLastC = counts();
   homeLastMoveMs = millis();
+  hhSeq0 = hallEdgeSeq;
+  hhMarkSet = false;
   switch (step) {
     case STEP_HOMING:
     case STEP_SCAN_HOME: reply("EVT HOMING"); break;
     case STEP_ZERO_IN: reply("EVT ZEROING"); break;
+    case STEP_HH_IN: reply("EVT HH_IN"); break;
     case STEP_MOVING:
       if (job != JOB_JOG) replyf("EVT MOVING %.2f", stageTarget);
       break;
@@ -430,6 +520,7 @@ void beginStage() {
 
 void startPlan(Job j) {
   job = j;
+  hhValid = false;
   planIdx = 0;
   if (planLen == 0) { finishJob(); return; }
   beginStage();
@@ -615,6 +706,7 @@ void runStep() {
       break;
     case STEP_MOVING: {
       float err = stageTarget - lengthMm();
+      if (err < 0 && hallLimitOn()) { stageDone(true); break; }   // wants in, Hall on: end here
       if (fabsf(err) <= DEADBAND_MM) {
         if (lastSign != 0) {                         // just arrived: brake, settle, look again
           lastSign = 0;
@@ -635,6 +727,56 @@ void runStep() {
       }
       lastSign = sign;
       setMotor(sign * clampf(KP * fabsf(err), PWM_MIN, PWM_MAX));
+      break;
+    }
+    case STEP_HH_CLEAR: {                            // on the magnet: out until it lets go, + HH_CLEAR_MM
+      long c = counts();
+      if (hallLevel == 1 && !hhMarkSet) { hhMarkSet = true; hhMarkC = c; }
+      if (hhMarkSet && c - hhMarkC >= (long)(HH_CLEAR_MM * countsPerMm)) { stageDone(true); break; }
+      if (c - homeStartC > (long)(HH_MAX_OUT_MM * countsPerMm)) {
+        fault("HH_NO_RELEASE (went out 6 mm and the Hall still sees the magnet)");
+        break;
+      }
+      setMotor(BACKOFF_PCT);
+      break;
+    }
+    case STEP_HH_IN: {                               // creep in until the Hall switches on
+      if (hallLevel == 0) {                          // switched on: that's the ZERO; brake and stay here
+        hhInC = hallEdgeSeq != hhSeq0 ? hallEdgeC : counts();
+        float inOld = hhInC / countsPerMm + offsetMm;  // pushing in: guard = motor
+        replyf("HH %ld %.3f", hhInC, inOld);
+        hhWasHomed = homed;
+        hhInGuardOld = inOld;
+        hhValid = true;
+        if (!isnan(hhZero)) {
+          float motorNow = hhZero + (counts() - hhInC) / countsPerMm;   // + the coast since the edge
+          setPosition(motorNow, motorNow);
+          homed = true;
+          zeroed = true;
+          hhIn = hhZero;
+          replyf("EVT HOME %.2f", hhZero);
+        } else if (homed) {
+          hhIn = inOld;
+          reply("OK HH edge measured; no HHZERO saved, so the position is kept from HOME STOP. HHZERO AUTO saves it");
+        } else {
+          reply("ERR HH: no HHZERO saved and not homed, so the length is unknown. HOME STOP, HH, then HHZERO AUTO");
+        }
+        if (!isnan(hhIn)) guardPrefs.putFloat("hhIn", hhIn);
+        targetMm = lengthMm();
+        stageDone(true);
+        break;
+      }
+      if (homed && lengthMm() < HH_FLOOR_MM) {
+        fault("HH_NO_MAGNET (reached 13.4 mm and the Hall never switched: magnet moved?)");
+        break;
+      }
+      if (homeStartC - counts() > (long)((GUARD_MAX - GUARD_MIN + 1) * countsPerMm)) {
+        fault("HH_NO_MAGNET (went in the whole travel and the Hall never switched)");
+        break;
+      }
+      // fast while well outside the known switch point, then creep (the Hall is watched the whole way)
+      bool fast = homed && !isnan(hhIn) && lengthMm() > hhIn + HH_APPROACH_MM;
+      setMotor(fast ? -IN_PCT : -HH_PCT);
       break;
     }
     case STEP_BACKOFF:                               // after HOME: off the hard stop, then brake
@@ -712,6 +854,21 @@ bool startHome() {
   zeroed = false;
   targetMm = GUARD_MIN + HOME_BACKOFF_MM;
   replyf("EVT CHANGING %.2f %.2f", from, targetMm);
+  startPlan(JOB_LENGTH);
+  return true;
+}
+
+bool startHallHome() {
+  if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return false; }
+  if (manualHoming) { reply("ERR finish manual homing first (H 1 or H 0)"); return false; }
+  if (busy()) { reply("ERR busy"); return false; }
+  if (hallLevel < 0) { reply("ERR HH: the Hall reading is in between (check the wiring): HALL"); return false; }
+  float from = lengthMm();
+  planLen = 0;
+  if (hallLevel == 0) addStage(STEP_HH_CLEAR, 0);
+  addStage(STEP_HH_IN, 0);
+  zeroed = false;
+  replyf("EVT HHOME from %.2f", from);
   startPlan(JOB_LENGTH);
   return true;
 }
@@ -1121,6 +1278,7 @@ void printStatus() {
          gcfg.hallMode ? "ON" : "off", mv, 100 * hallFrac(mv), gcfg.hallCal ? "yes" : "NO", gcfg.hallHome,
          gcfg.hallFar, gcfg.hallTrig);
   replyf("trigger length %.2f mm (%s)", gcfg.trigLen, gcfg.trigManual ? "measured" : "estimated");
+  replyf("Hall level %d  HHZERO %.3f  switch-on %.3f mm", hallLevel, hhZero, hhIn);
   replyf("IMU %s  force %d %d %d", imuOk() ? "ok" : "MISSING", analogRead(PIN_FSR[0]), analogRead(PIN_FSR[1]),
          analogRead(PIN_FSR[2]));
   reply("----");
@@ -1180,7 +1338,15 @@ void handleLine(char* line) {
   }
   if (isWord(cmd, "H", "HOME")) {
     if (state == ST_FAULT) { reply("ERR reset first"); return; }
-    if (!arg) { startHome(); return; }
+    if (!arg) {
+      if (!isnan(hhZero)) startHallHome();
+      else {
+        reply("OK no HHZERO saved: homing against the hard stop (then HH + HHZERO AUTO to home with the Hall)");
+        startHome();
+      }
+      return;
+    }
+    if (arg[0] == 'S') { startHome(); return; }    // H S / HOME STOP: the hard stop, always
     if (arg[0] == 'M') {                            // manual homing: jog with J, then H 1
       if (busy()) { reply("ERR busy"); return; }
       manualHoming = true;
@@ -1237,6 +1403,37 @@ void handleLine(char* line) {
     startPlan(JOB_MOVE);
     return;
   }
+  if (isWord(cmd, "HH", nullptr)) { startHallHome(); return; }
+  if (isWord(cmd, "HHZERO", nullptr)) {
+    if (!arg) {
+      if (isnan(hhZero)) reply("OK HHZERO not set");
+      else replyf("OK HHZERO %.3f mm (guard length where the Hall switches on, moving in)", hhZero);
+      return;
+    }
+    if (busy()) { reply("ERR busy"); return; }
+    if (strcmp(arg, "0") == 0) {
+      hhZero = NAN;
+      guardPrefs.remove("hhZero");
+      reply("OK HHZERO forgotten");
+      return;
+    }
+    if (!hhValid) { reply("ERR HHZERO: run HH first, then this before anything moves the guard"); return; }
+    if (strcmp(arg, "AUTO") == 0) {
+      if (!hhWasHomed) { reply("ERR HHZERO AUTO: HOME STOP first (so the edge length is known), then HH"); return; }
+      hhZero = hhInGuardOld;                        // position already in this frame: no re-base
+    } else {
+      if (!parseNum(arg, v) || v < GUARD_MIN || v > GUARD_MAX) { reply("ERR HHZERO <caliper mm now>"); return; }
+      hhZero = v - (counts() - hhInC) / countsPerMm;    // only the inward coast since the edge
+      setPosition(v, v);                            // pushing in: guard = motor
+      homed = true;
+      zeroed = true;
+      targetMm = v;
+      updateState();
+    }
+    guardPrefs.putFloat("hhZero", hhZero);
+    replyf("OK HHZERO %.3f mm saved (guard length where the Hall switches on)", hhZero);
+    return;
+  }
   if (isWord(cmd, "ZERO", nullptr)) {
     if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return; }
     if (busy() || manualHoming) { reply("ERR busy"); return; }
@@ -1258,7 +1455,13 @@ void handleLine(char* line) {
   }
   if (isWord(cmd, "HALL", nullptr)) {
     float mv = hallMv();
-    replyf("HALL %.0f mV (%.0f%% toward home)", mv, 100 * hallFrac(mv));
+    replyf("HALL %.0f mV (%.0f%% toward home) level %d", mv, 100 * hallFrac(mv),
+           mv < HALL_LOW_MV ? 0 : (mv > HALL_HIGH_MV ? 1 : -1));
+    return;
+  }
+  if (isWord(cmd, "HALLLOG", nullptr)) {
+    hallLog = arg && arg[0] == '1';
+    reply(hallLog ? "OK HALLLOG on (HE edges, HR 50 Hz)" : "OK HALLLOG off");
     return;
   }
   if (isWord(cmd, "HALLMODE", nullptr)) {
@@ -1324,6 +1527,7 @@ void handleLine(char* line) {
     if (ms > 500) ms = 500;
     setMotor(pwr);
     step = STEP_TEST;
+    hhValid = false;
     testUntil = millis() + ms;
     if (testUntil == 0) testUntil = 1;
     updateState();
@@ -1346,10 +1550,10 @@ void handleLine(char* line) {
   }
   if (isWord(cmd, "STREAM", nullptr)) { reply("OK (always streaming)"); return; }
   if (isWord(cmd, "HELP", nullptr)) {
-    reply("Length: L <mm> | <mm> | LI 1 1/4 | G <mm> | HOME | ZERO | MOVE <mm> | STOP | R");
-    reply("Manual homing: H M, J <mm>, H 1 (H 0 cancels)");
+    reply("Length: L <mm> | <mm> | LI 1 1/4 | G <mm> | HOME | HOME STOP | ZERO | MOVE <mm> | STOP | R");
+    reply("Manual homing: H M, J <mm>, H 1 (H 0 cancels)    Hall home: HH | HHZERO <mm>/AUTO/0");
     reply("Setup: K/CPM <counts/mm> | BACKLASH <mm> | HALLMODE 0/1 | HALLCAL | TRIGLEN <mm>/AUTO");
-    reply("Motor/IMU: D <pwr> <ms> | I | C | C 0 | V 1/0    Info: STATUS (?) | HALL");
+    reply("Motor/IMU: D <pwr> <ms> | I | C | C 0 | V 1/0    Info: STATUS (?) | HALL | HALLLOG 1/0");
     return;
   }
   reply("ERR unknown");
@@ -1445,6 +1649,7 @@ void loop() {
   pollSerial();
   pollBluetooth();
   pollImu();
+  pollHall();
   unsigned long now = millis();
   if (now - lastControlMs >= CONTROL_MS) { lastControlMs = now; controlMotor(); }
   if (now - lastStatusMs >= STATUS_MS) { lastStatusMs = now; sendStatus(); }

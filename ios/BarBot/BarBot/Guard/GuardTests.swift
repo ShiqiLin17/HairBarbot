@@ -22,7 +22,7 @@ import Observation
 enum GuardLength {
     static let min = 12.7      // 1/2", the hard stop
     static let max = 44.45     // 1-3/4"
-    /// Lengths never go nearer the hard stop than this (firmware SOFT_MIN_MM); only HOME touches it.
+    /// Lengths never go nearer the hard stop than this (firmware SOFT_MIN_MM); only HOME STOP touches it.
     static let softMin = 13.2
     /// 3/4" to 1-3/4" in quarter inches (1/2" is HOME).
     static let presets: [Double] = (3...7).map { Double($0) * 6.35 }
@@ -104,7 +104,7 @@ final class GuardTestRunner {
         encoderPosition = GuardLength.min
         sumAsked = 0
         lastDirection = -1
-        run("HOME", waitingFor: ["DONE"], label: "Homing to 1/2\"…")
+        run("HOME", waitingFor: ["DONE"], label: "Homing…")
     }
 
     func startSequence(lengths: [Double], link: CutterLink) {
