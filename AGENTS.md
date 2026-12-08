@@ -21,8 +21,8 @@ Start with [README.md](README.md) for how the hardware, PC controller and iPhone
 - **[`firmware/hairbarbot_handheld/`](firmware/hairbarbot_handheld/hairbarbot_handheld.ino) is the full firmware**
   for a haircut. It uses the same guard pins/settings as the bench test plus the IMU, force pads, clipper permit and
   the serial protocol `pc/serial_link.py` expects. Keep the two in step.
-- Pins: motor Motor1 IN1 = IO13, IN2 = IO27, `MOTOR_REVERSED = true`; encoder C1 = IO26, C2 = IO25; home = A1104 Hall
-  sensor on IO35 (magnet on the guard, `HOME_PIN = 35`; 10k pull-up on the board); force sensors TOUCH1 IO36, TOUCH2 IO39, TOUCH3 IO34; BNO085 on SPI
+- Pins: motor Motor1 IN1 = IO13, IN2 = IO27, `MOTOR_REVERSED = true`; encoder C1 = IO26, C2 = IO25; home = Waveshare Hall
+  Sensor module (49E + LM393) DOUT on IO35, powered from 3.3 V (magnet on the guard, `HOME_PIN = 35`, `HOME_ACTIVE_LOW`); force sensors TOUCH1 IO36, TOUCH2 IO39, TOUCH3 IO34; BNO085 on SPI
   (SCK 18, MISO 19, MOSI 23, CS 5, INT 14, RST 33); onboard LED IO16. Motor power: 6 V adapter on the DC jack (6–16 V).
 - **Not in the schematic yet:** trigger, E-stop, clipper relay (firmware pins are -1; the LED shows "OK to cut").
 - Guard range for now: **about 13–25 mm** (`GUARD_MIN`/`GUARD_MAX` in both `pc/config.py` and the firmware).

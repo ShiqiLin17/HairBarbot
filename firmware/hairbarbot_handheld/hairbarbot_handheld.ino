@@ -74,12 +74,16 @@ const bool USE_THIRD_PAD = false;   // true: all three pads must press (pad B re
 const int IMU_SCK = 18, IMU_MISO = 19, IMU_MOSI = 23, IMU_CS = 5, IMU_INT = 14, IMU_RST = 33;
 // IO14 doubles as a Motor3 pin: set the board's "Motor and IO Switch" to IO for M3.
 
-// Home sensor at the short end. The team homes with a Hall sensor: a magnet on the guard reaches the
-// schematic's A1104 Hall switch on IO35 (10k pull-up on the board), so every homing ends at the same spot.
-// Reads LOW when the magnet is there. IO35 has no internal pull-up: the schematic's 10k does that job.
-// Other options: 32 = mechanical switch to GND (bench test); -1 = no sensor, home by gently pushing
-// into the shortest end (hard stop) until the encoder stops.
+// Home sensor at the short end: the team's Waveshare Hall Sensor module (49E Hall + LM393 comparator, DOUT pin)
+// on IO35. A magnet on the guard reaches it at the guard's shortest position, so every homing ends at the same spot.
+// Power the module from 3.3 V (NOT 5 V: DOUT would then swing to 5 V, too much for the ESP32). The module has its
+// own output pull-up and a DOUT LED; the blue trimmer sets how close the magnet must be. The 49E reacts to one
+// magnet pole, so if the LED never lights, flip the magnet over.
+// Other options: 32 = mechanical switch to GND (bench test); -1 = no sensor, home on the hard stop.
 const int HOME_PIN    = 35;
+// Which level DOUT reads when the magnet is there. Check it: send ? with the magnet away, then with it at the
+// sensor. The reply line "HOME_SENSOR ..." must say "magnet" only when it's there; if it's backwards, set false.
+const bool HOME_ACTIVE_LOW = true;
 const int   HOME_STOP_PWM = 110;           // gentle push into the hard stop (spares the N20 gearbox)
 const unsigned long HOME_STOP_MS = 300;    // no encoder counts for this long = at the hard stop
 
@@ -175,7 +179,8 @@ bool estopOk() { return PIN_ESTOP < 0 || digitalRead(PIN_ESTOP) == LOW; }
 bool triggerHeld() { return PIN_TRIGGER < 0 || digitalRead(PIN_TRIGGER) == LOW; }
 bool imuOk() { return imuFound && millis() - lastImuMs < 200; }
 bool padsPressed() { return fsrA > FSR_MIN_FW && fsrB > FSR_MIN_FW; }
-bool homePressed() { if (HOME_PIN < 0) return false; if (digitalRead(HOME_PIN) != LOW) return false; delay(1); return digitalRead(HOME_PIN) == LOW; }
+bool homeRaw() { return digitalRead(HOME_PIN) == (HOME_ACTIVE_LOW ? LOW : HIGH); }
+bool homePressed() { if (HOME_PIN < 0) return false; if (!homeRaw()) return false; delay(1); return homeRaw(); }
 void relay(int pin, bool on) { if (pin >= 0) digitalWrite(pin, (on ^ RELAY_ACTIVE_LOW) ? HIGH : LOW); }
 void setClipper(bool on) {
   clipperOn = on;
@@ -301,7 +306,7 @@ void driveGuard() {
   lastSign = sign;
   arrived = false;
 
-  if (HOME_PIN >= 0 && sign < 0 && digitalRead(HOME_PIN) == LOW) {   // the switch must never click during a normal move
+  if (HOME_PIN >= 0 && sign < 0 && homeRaw()) {   // the switch must never click during a normal move
     fault("HOME_SWITCH");
     writeCount(lround(HOME_MM * COUNTS_PER_MM));
     return;
@@ -353,7 +358,10 @@ void handleLine(char* line) {
   char* arg = strtok(NULL, " ");
   switch (cmd[0]) {
     case 'P': break;
-    case '?': lastStatusMs = 0; break;
+    case '?':
+      lastStatusMs = 0;
+      if (HOME_PIN >= 0) { Serial.print(F("HOME_SENSOR ")); Serial.println(homeRaw() ? F("magnet") : F("no magnet")); }
+      break;
     case 'H':
       if (state == ST_FAULT) { Serial.println(F("ERR reset first")); break; }
       homeGuard();

@@ -183,7 +183,7 @@ the breadboard with `firmware/guard_test_maker_esp32`. They're set at the top of
 |-----------|-------------|
 | Motor1 output (IO13 / IO27) | N20 guard motor M1 / M2 (onboard driver) |
 | IO26 / IO25 | N20 encoder C1 / C2 (encoder powered from 3.3 V) |
-| IO35 | home: A1104 Hall sensor (10k pull-up to 3.3 V), triggered by a magnet on the guard at its shortest end (`HOME_PIN = 35`) |
+| IO35 | home: Waveshare Hall Sensor module **DOUT** (VCC to **3.3 V**, not 5 V; GND; AOUT unused), triggered by a magnet on the guard at its shortest end (`HOME_PIN = 35`). Check with `?` → `HOME_SENSOR magnet / no magnet`; flip `HOME_ACTIVE_LOW` if backwards, flip the magnet if the module's LED never lights |
 | IO36 / IO39 (/ IO34) | force sensors TOUCH1 / TOUCH2 (/ TOUCH3): FSR to 3.3 V, resistor to GND |
 | IO18 / IO19 / IO23 / IO5 | BNO085 SPI: SCK / MISO / MOSI / CS (PS0 and PS1 tied to 3.3 V) |
 | IO14 / IO33 | BNO085 INT / RST (set the board's Motor and IO switch to IO for M3) |
