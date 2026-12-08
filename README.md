@@ -47,7 +47,9 @@ That gives **yaw** (around the head: 0 = face, +90 = left, 180 = back) and **pit
 ```
 firmware/hairbarbot_handheld/  ESP32 firmware: roller carriage motor, IMU, roller encoder, trigger, relays, E-stop
 firmware/bench_test/           test each part on its own while wiring
+firmware/fsr_test/             streams the 3 FSR divider voltages (use with pc/fsr_test_gui.py); RESULTS.md = chosen R + touch thresholds
 pc/app.py                      controller + API (python app.py --sim  /  --port COM3)
+pc/fsr_test_gui.py             live plot + log of FSR voltages to pick the divider resistor (--demo for fake data)
 pc/controller.py               50 Hz loop: location -> length -> clipper allowed? -> coverage map
 pc/orientation.py              quaternion math, calibration (Kabsch), no-cut zones (face, ears)
 pc/styles.py                   hairstyles: length per region + fade (e.g. "Fade 2 cm -> 5 cm")
