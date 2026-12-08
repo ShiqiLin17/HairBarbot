@@ -106,7 +106,7 @@ docs/guard-drive-options.pdf   Carlos's comparison of the guard drives (D2.2 scr
 docs/ios-test-log.md           results of hands-on iPhone app tests
 docs/budget.xlsx               parts list + budget (pick-and-place design)
 docs/build-book.html           build book: drawings, parts, wiring, safety, 5-week plan (open in a browser)
-design/shematic/               KiCad schematics of the cutter electronics (V2, V3, V4 = current)
+design/schematic/              KiCad schematics of the cutter electronics (V2, V3, V4 = current)
 design/                        user-app brand: style guide, color tokens (Swift + CSS), app icon; see design/README.md
 AGENTS.md                      pointers for AI agents (UI work -> design/)
 ```
@@ -192,7 +192,7 @@ as phone AR scans are (`--up z` otherwise).
 ## 2. Electronics (Maker-ESP32 in the sensor box on the cutter)
 
 **Final wiring:** the team's "BarBot Cutter Electronics" schematic (BarBotSchematicV3) plus Carlos's additions
-("V4": Hall sensor and a BNO055 IMU on I2C; KiCad files in [`design/shematic/`](design/shematic/)), as used by the tested guard firmware
+("V4": Hall sensor and a BNO055 IMU on I2C; KiCad files in [`design/schematic/`](design/schematic/)), as used by the tested guard firmware
 [`firmware/hairbarbot_guard/`](firmware/hairbarbot_guard/README.md).
 
 | Maker-ESP32 pin | Connects to |
