@@ -13,6 +13,18 @@ sitting flat on the head, in the right place, with the guard at the right length
 > The guard drive options (D2.2 screw, C3/C4 scissor) are compared in
 > [docs/guard-drive-options.pdf](docs/guard-drive-options.pdf) (Carlos).
 
+## The device in 3D
+
+<a href="https://raw.githack.com/ShiqiLin17/HairBarbot/main/docs/3d/index.html"><img src="docs/images/assembly-preview.gif" width="420" alt="The final D2.2 HairBarbot assembly putting itself together, then turning"></a>
+
+**[Open the interactive 3D viewer →](https://raw.githack.com/ShiqiLin17/HairBarbot/main/docs/3d/index.html)**
+It plays the assembly, then you can orbit, zoom and pan from any angle; click a part to select, isolate or hide it,
+explode the model, cut a section through it, and slide the guard through its length range.
+All 23 parts come from the final D2.2 Onshape assembly ([cad/d22_final/](cad/d22_final/README.md)).
+
+For a quick look without leaving GitHub, open
+[HairBarbot_D22_assembly_view.stl](cad/d22_final/HairBarbot_D22_assembly_view.stl): GitHub shows it in its own 3D viewer.
+
 ## Pitch deck (ME416 Shark Tank)
 
 <a href="https://www.canva.com/d/yxydD2hArgF6Wbo"><img src="docs/pitch/pitch-preview.gif" alt="HairBarbot pitch deck, slides cycling" width="640"></a>
