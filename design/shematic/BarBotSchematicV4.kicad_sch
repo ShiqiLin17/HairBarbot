@@ -4783,7 +4783,7 @@
 				)
 			)
 		)
-		(property "Value" "R"
+		(property "Value" "33k"
 			(at 40.64 119.38 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -5188,7 +5188,7 @@
 				)
 			)
 		)
-		(property "Value" "R"
+		(property "Value" "33k"
 			(at 40.64 97.79 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -5944,7 +5944,7 @@
 				)
 			)
 		)
-		(property "Value" "R"
+		(property "Value" "33k"
 			(at 76.2 109.22 90)
 			(show_name no)
 			(do_not_autoplace no)

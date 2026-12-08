@@ -36,6 +36,24 @@ bool updateTouch(Touch &t, uint16_t mv) {
 }
 ```
 
+### How this fits the existing code (main, Dec 8)
+
+The current code reads the pads with `analogRead()`, which gives **raw counts (0–4095), not mV**:
+
+| Where | Setting | Raw counts | About (mV)* | Compared with these results |
+|---|---|---|---|---|
+| `pc/config.py` | `FSR_ON` | 600 | ~450–600 | OK: well above noise (≤ 173 mV) and below the lightest press (1018 mV) |
+| `pc/config.py` | `FSR_OFF` | 400 | ~300–450 | OK |
+| `pc/config.py` | `CONTACT_SETTLE_S` | 0.15 s | | Stricter than the 30 ms ON debounce. Fine for the laptop's decision |
+| `firmware/hairbarbot_handheld` | `FSR_MIN_FW` | 300 | ~250–400 | OK as the firmware's last check before running the clipper |
+| `firmware/hairbarbot_guard/hairbarbot_serial.py` | `FSR_PRESSED` | 600 | ~450–600 | OK |
+
+\* The ESP32 ADC at 11 dB is about 1.3 counts per mV in the middle of the range, but it varies from chip to chip
+and isn't linear near 0 V. These are estimates, not measured on this board. So the existing thresholds fit a
+33 kΩ divider and don't need changing. For exact numbers, either switch the firmware to `analogReadMilliVolts()`
+and use the mV values above, or log raw counts with the test firmware. The handheld firmware uses only two pads
+(IO36, IO39); IO34 is used only when `USE_THIRD_PAD = true`.
+
 ## The test these values come from (2026-12-08, 33 kΩ on all three channels)
 
 Log file: `pc/fsr_logs/20261208_175739_press_R10k_10k_10k.csv`. It was 40.5 s at 200 Hz, with presses held for

@@ -1,98 +1,128 @@
-# Cutter tracking: design decisions
+# Where is the cutter on the head?
 
-*Decided November 2026. This replaces the "How it knows where it is on the head" section of the
-[main README](../README.md) (orientation-only tracking with rollers). Code that still follows the old
-approach is listed under [What this makes obsolete](#what-this-makes-obsolete).*
+*Updated Nov 26, 2026. Replaces the "rolling" design. Code: `pc/cutter_tracking.py`, `pc/controller.py`,
+`pc/vision/cutter_tags.py`, `pc/camera_head.py`, firmware `firmware/hairbarbot_handheld/`.*
 
-## Why we changed the approach
+## What changed and why
 
-- **The cutter is stamped, not rolled.** The Flowbee vacuum cutter works best when it comes straight
-  down onto the head, then lifts off and comes down again somewhere else. It doesn't work when rolled
-  across the head, so the **final design has no rollers**.
-- **The cutter can land at any tilt.** The old design assumed the device always points along the
-  surface normal, so its orientation gave the spot on the head. A tilted landing gives a very
-  different (wrong) spot, so orientation alone isn't enough. We need the cutter's **position** too.
-- **The old design didn't know if the cutter was on the head.** In the air, the controller still
-  worked out a "spot" from orientation and could let the clipper run with the guard set for the
-  wrong spot. The vacuum pulls hair in before the guard touches, so that can cut hair too short.
+We used to assume the cutter **rolls** over the head on two rollers. With Carlos's guard design (outer guard on
+rails, [guard-drive-options.pdf](guard-drive-options.pdf)) and from what we've seen online, the cutter gets
+**picked up and placed** on the head at one spot after another. The guard drive is also slow (D2.2 screw:
+~5–7 s for the full 31.75 mm stroke), so the guard changes length mostly between placements.
 
-## How cutting length is set (unchanged)
+Locating the cutter with the IMU alone has two weak spots: (1) it only works when the cutter sits flat on the
+head, and (2) its heading drifts and the calibration is only as good as the user's aim. The plan is to combine
+three sensors:
 
-An **adjustable-length guard** sets the distance from the blade to the scalp. The motor makes the
-guard longer or shorter to change the length of hair that's left.
+| Sensor | Answers | Good at | Weak at |
+|---|---|---|---|
+| **IMU** (BNO085 on the cutter) | which way is the cutter pointing? → which spot (when seated) | works anywhere, incl. the back of the head; 100 Hz | heading drifts slowly; wrong if the cutter isn't flat |
+| **2 force sensors** (FSRs in the scalp face, top-left + bottom-right) | is the cutter actually sitting flat on the head? | cheap, instant, simple | says nothing about *where* |
+| **AprilTags (36h11)** (3 plates: left, right, rear) seen by the camera | where is the cutter relative to the head, in mm? | accurate, no drift | only when the camera sees a tag *and* the face; not at the back |
 
-## The three parts of the new design
+> A note on "orientation only": the old method never actually relied on rolling. It relied on the cutter
+> pointing along the scalp's surface normal, which is true whenever it's **seated flat**. The force pads now
+> *confirm* that, so the IMU method still works between tag sightings. What the tags fix is the IMU's drift and
+> calibration error, and they give a direct position check.
 
-### 1. Position: markers on the cutter, seen by the phone's front camera
+## How they're combined (every 20 ms)
 
-- **Detector:** OpenCV's ArUco detector (in the main OpenCV package, `objdetect`, since OpenCV 4.7).
-- **Tag family:** **AprilTag 36h11**, read with the ArUco detector (`DICT_APRILTAG_36h11`).
-- **Why this combination:** the detector and the tag family are separate choices.
-  - ArUco's detector is fast (simple thresholding and outline tracing).
-  - Any two 36h11 codes differ by at least 11 of their 36 bits. Hair is full of fine stripes that
-    look like dark squares to a detector; a random pattern almost never matches a 36h11 code.
-  - Small ArUco dictionaries (e.g. 4×4, 16 bits) were **rejected**: their codes are only a few bits
-    apart, so hair texture can be read as a tag. Also keep the detector's error correction low
-    (OpenCV's default accepts codes with several wrong bits).
-- **Layout: several tags on different sides of the cutter**, not one dodecahedron. If a hand or the
-  head blocks some tags, others are still likely to be visible.
-  - All tags are fixed to the cutter, so they act as **one rigid body**: each tag's position and
-    angle on the cutter comes from CAD, and one pose is solved from all tags in view together.
-  - The tags need to sit where CAD says they are. The Flowbee housing isn't our CAD, so mount tags
-    on our printed parts (or in printed pockets), and check their positions once with a calibration
-    photo.
-- **Same camera as head tracking.** ARKit face tracking already gives us the front-camera picture
-  every frame, so the head and the cutter are measured by the same camera and we get the cutter's
-  pose relative to the head directly.
+```
+          force pads ──► seated?  (both pads above FSR_ON, for 0.15 s)
+                                     │
+ camera ─► face pose ┐               ▼
+         ─► tag pose ┴► sighting ──► CutterFusion ──► spot (yaw, pitch) + "tags" or "imu"
+                       (head axes)      ▲     │
+ IMU ─► direction ─► calibration M ─────┘     └─► correction C learned from each sighting
+                     (+ head turns from the camera)
+```
 
-### 2. Orientation: the IMU (BNO055) on the cutter
+1. **Seated?** Both pads pressed (with hysteresis: on above `FSR_ON`, off below `FSR_OFF`) for
+   `CONTACT_SETTLE_S`. The firmware *also* refuses to run the clipper unless both pads read above `FSR_MIN_FW`.
+2. **Tag sighting** (camera picture with the face and ≥1 tag): solvePnP on all visible tag corners gives the
+   cutter's pose in the camera; the face tracker gives the head's pose in the same picture; together →
+   the scalp-face center and the cutter's axis in **head axes**. Sightings whose point is more than
+   `MARKER_MAX_ERR_MM` off the head surface, or that don't point into the head, are thrown away (misreads, or
+   the cutter in the air). Consecutive sightings of a still cutter are averaged to cut noise.
+3. **Location:**
+   - fresh sighting (< `MARKER_FRESH_S`) → the spot comes from the **tags**;
+   - but if the IMU says the cutter has turned more than 3° since that sighting, it's stale → use the IMU;
+   - no sighting → the **IMU**, corrected by C.
+4. **Learning C:** each new sighting while seated nudges C (by `MARKER_GAIN`) so the IMU's direction lines up
+   with the tags. Mostly a turn about the vertical, because that's what a gyro-based IMU drifts in and one
+   sighting is enough to see it; a slower general part fixes calibration aim error.
+5. **Disagreement:** after 5 sightings the IMU is "trusted". If tags and IMU then disagree by more than
+   `LOC_DISAGREE_DEG` (20°), the clipper stays off ("unsure") and C is not updated from that sighting (a
+   misread tag can't teach the IMU something wrong).
 
-- Fused with the camera pose: the camera gives good position, the IMU gives smooth orientation.
-- When only one tag is visible at a steep angle, it can fit two mirrored poses. The IMU picks the
-  one whose orientation matches.
-- The IMU bridges short moments when no tag is visible.
+The clipper runs only if: E-stop OK, location known, **seated**, tags and IMU agree, not in a no-cut zone,
+guard within `GUARD_TOL` (1 mm) of this spot's length, trigger held (plus the firmware's own checks).
+Coverage only counts while seated with the clipper on. When the cutter is lifted, the guard keeps its length.
 
-### 3. Contact: force sensors on the guard
+## Coordinates
 
-- The clipper is only allowed while the guard is pressed against the head.
-- Sensor type is still open (below).
+**HairBarbot head axes:** x forward (nose), y to the client's **left**, z up; origin = head center (between the
+ears, a bit above them); mm. Spots: **yaw** around the head (0 face, +90 left, 180 back), **pitch** down from
+the crown (90 = ear level). Same as `vision/head_profile.py`.
 
-## Open questions
+**Cutter axes** (for `TAGS` in `pc/config.py`): origin = center of the scalp face; z = into the scalp; x = toward
+the back of the Flowbee (hose side); y = z × x. For each tag: its center, which way the printed face points
+(`normal`) and which way the top edge of the printed tag points (`up`). **The numbers in `config.py` are
+placeholders: measure them from the CAD.**
 
-### Force sensor type
+## iPhone hand-off (for Bryson)
 
-| Option | Pros | Cons |
-|---|---|---|
-| FSR (e.g. Interlink 402) | Cheap, thin, one resistor + one analog pin | Poor accuracy (tens of %), reading creeps under steady load. Fine for touching / not touching |
-| Thin-film piezoresistive (e.g. FlexiForce A201) | More linear and repeatable than an FSR, same wiring | Still creeps; the small sensing area must sit exactly in the load path |
-| Generic thin film (e.g. RP-C series) | Very cheap | About FSR quality, large unit-to-unit variation |
-| Strain-gauge load cell + HX711 | Accurate, repeatable, real force | Bulkier; HX711 reads only 10 or 80 times per second (delay) |
-| Microswitches | Simple, robust | On/off only, needs a little travel |
-| Capacitive (skin) | No moving parts | Hair and sweat make it unreliable |
+The iPhone app already tracks the head much better than the webcam (depth-corrected FLAME head, a few mm).
+If it also finds the tags, it can send each sighting to the controller:
 
-Note: "thin-film pressure sensor" and FSR are mostly the same kind of part. Where the sensors sit
-matters more than which one we buy. Current leaning: the guard rests on **3 sensors between the
-guard and the cutter body** (not on the surface that touches the head). Three readings also show
-whether the guard landed flush. Because the guard moves, the sensors either ride with it (wiring to
-a moving part) or sit at a fixed point the guard presses on.
+```
+POST http://<laptop>:5000/api/cutter
+{"point_mm": [x, y, z],   // center of the scalp face WITH THE GUARD AT config.TAG_REF_GUARD_MM, head axes
+ "axis":     [x, y, z],   // direction the cutter points INTO the scalp, HairBarbot head axes
+ "age_s":    0.03,        // seconds since the camera frame
+ "tags":     2}           // tags seen (optional)
+→ {"ok": true, "accepted": true}
+```
 
-### Other open questions
+The tags sit on fixed parts and the scalp face moves out with the guard, so the sender gives the face position
+at the reference guard length and the controller adds the guard length the board reports (Carlos's handover
+guide, Dec 1). Things to settle:
+- **Frame mapping:** the saved FLAME head / ARKit face frame → HairBarbot head axes (axis directions and where
+  the origin is). A quick check: send the cutter's position at the crown, the left ear and the nose tip and
+  confirm `/api/state` reports yaw/pitch ≈ (0, 0), (90, 90), (0, ~100).
+- **Tag layout:** use the same dictionary (`DICT_APRILTAG_36h11`), ids (0 left, 1 right, 2 rear) and positions as
+  `TAGS` in `pc/config.py`, so there's one source of truth.
+- **Latency:** sightings older than `MARKER_FRESH_S` (0.25 s) are ignored.
+- Later the same JSON can go over Bluetooth instead of Wi-Fi (`CutterConnection` in the user app).
 
-- **Force threshold:** how hard do people press when stamping onto hair? Not measured yet; needed
-  before choosing a sensor.
-- **Back of the head:** the front camera can't see the cutter behind the head. Options: a second
-  camera behind the user, the user turning their head (ARKit face tracking stops at about 60°), or
-  IMU plus a flush-landing check for those areas only.
-- **Guard length while in the air:** proposal: set the guard to the longest length the style needs
-  near the estimated landing spot, so on contact it can only get shorter (the clipper stays off
-  until it reaches the right length). The guard moves at most 15 mm/s (`GUARD_VMAX`), so big changes
-  take a second or two.
-- **Tag size and placement:** estimate about 25–30 mm tags at 40–50 cm from the phone. Untested.
-- **Detection on real hair and during a fast stamp (motion blur):** test in the BarBot app.
+## What's tested (simulation only, not on hardware yet)
 
-## What this makes obsolete
+`pc/tests/test_cutter_tracking.py` and `test_sim.py`:
+- tag pose from rendered pictures: within ~3 mm / 1.5° with two tags in view, ~8 mm / 5° with one;
+- the simulated IMU drifts 40°/min (sped up): with tags the back-of-head spot is within 2.5°, without tags off by more than 5°;
+- a lifted or rocked cutter (one pad off) never cuts;
+- a misread tag far off the head is rejected; one on the head but in the wrong place stops the clipper and
+  doesn't corrupt the IMU correction;
+- a whole simulated haircut (163 placements): the clipper never runs on the head with the guard more than
+  2.5 mm off what that spot needs, or in a no-cut zone.
 
-- Rollers and the roller encoder (AS5600) and the "rolling" logic in `pc/controller.py`.
-- Finding the spot from orientation alone and the 4-spot calibration (`pc/orientation.py`).
-- The clipper permit check in `pc/controller.py` must add **contact** and use the marker-based spot.
-- The main README and `docs/build-book.html` still describe the roller design.
+## Open questions / to measure
+
+- **The two force pads can't both touch a curved head** (Carlos's guide): at opposite corners of a flat ~97 mm
+  face they sit 10–40 mm off the scalp in his simulation, so "both pads pressed" would never happen. Move them
+  toward the middle (about 15 mm either side of center) or curve the face, and confirm on a real head.
+
+- **Tag positions and size** on Carlos's tag plates → `TAGS`, `TAG_SIZE_MM`. Print with
+  `python3 pc/vision/cutter_tags.py --print tags.png`, check the 50 mm bar.
+- **FSR thresholds** with the real pads and guard face (bench test `f`). Bare-finger bench results (Dec 8):
+  33 kΩ resistor; idle reads 142 mV, the lightest press 1.02 V; ON ≥ 500 mV for 30 ms, OFF < 300 mV for 10 ms.
+  See [firmware/fsr_test/RESULTS.md](../firmware/fsr_test/RESULTS.md). Still to do: through the guard and hair.
+- **Webcam head pose is the weakest link:** our 5-point webcam pose is rougher than the iPhone's depth-corrected
+  pose (Bryson measured Apple's face pose alone 8–21 mm off). Camera intrinsics are guessed from a field of
+  view; a proper camera calibration would help. Long term the iPhone should be the camera.
+- **Will the tags stay visible?** Hair, hands and the Flowbee hose can cover them; tags are small at 40–60 cm.
+  Bigger tags or more plates if needed.
+- **Guard speed vs. workflow:** with D2.2 (~5 mm/s) the user waits while the guard adjusts at a new region.
+  Fine if the length only changes between regions (Carlos's question 1).
+- **Hardware:** the board is the Maker-ESP32 from the team's schematic (BarBotSchematicV3), with the BNO085 on SPI.
+  The schematic has no trigger, E-stop or clipper relay yet.
