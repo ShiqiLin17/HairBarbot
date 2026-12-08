@@ -16,6 +16,8 @@
 		5C00000000000000000E0007 /* StandardCyborgUI in Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000E0013 /* StandardCyborgUI */; };
 		5C00000000000000000E0008 /* StandardCyborgFusion in Embed Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000E0012 /* StandardCyborgFusion */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		5C00000000000000000E0009 /* StandardCyborgUI in Embed Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000E0013 /* StandardCyborgUI */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		5C00000000000000000F0001 /* AprilTagC in Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000F0002 /* AprilTagC */; };
+		5C00000000000000000F0004 /* CutterFusion in Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000F0005 /* CutterFusion */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -85,6 +87,8 @@
 			files = (
 				5C0000000000000000000A01 /* StandardCyborgFusion in Frameworks */,
 				5C0000000000000000000A02 /* StandardCyborgUI in Frameworks */,
+				5C00000000000000000F0001 /* AprilTagC in Frameworks */,
+				5C00000000000000000F0004 /* CutterFusion in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -169,6 +173,8 @@
 			packageProductDependencies = (
 				5C0000000000000000000B01 /* StandardCyborgFusion */,
 				5C0000000000000000000B02 /* StandardCyborgUI */,
+				5C00000000000000000F0002 /* AprilTagC */,
+				5C00000000000000000F0005 /* CutterFusion */,
 			);
 			productName = BarBot;
 			productReference = B01AE19E30ACBE300041765E /* BarBot.app */;
@@ -204,6 +210,8 @@
 			packageReferences = (
 				5C0000000000000000000D01 /* XCLocalSwiftPackageReference "../Vendor/StandardCyborgCocoa" */,
 				5C0000000000000000000D02 /* XCLocalSwiftPackageReference "../Vendor/StandardCyborgCocoa/StandardCyborgUI" */,
+				5C00000000000000000F0003 /* XCLocalSwiftPackageReference "../Vendor/AprilTag" */,
+				5C00000000000000000F0006 /* XCLocalSwiftPackageReference "../CutterFusion" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = B01AE19F30ACBE300041765E /* Products */;
@@ -261,12 +269,13 @@
 				DEVELOPMENT_TEAM = UR6BLAMS8B;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "HairBarbot-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = HairBarbot;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "HairBarbot uses Bluetooth to connect to your HairBarbot cutter.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "HairBarbot uses the front 3D camera to scan your head, so it knows the shape it is cutting.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_FILE = "HairBarbot-Info.plist";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -295,12 +304,13 @@
 				DEVELOPMENT_TEAM = UR6BLAMS8B;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "HairBarbot-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = HairBarbot;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "HairBarbot uses Bluetooth to connect to your HairBarbot cutter.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "HairBarbot uses the front 3D camera to scan your head, so it knows the shape it is cutting.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_FILE = "HairBarbot-Info.plist";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -453,6 +463,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BarBot-Info.plist";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "BarBot uses Bluetooth to connect to the HairBarbot cutter for testing.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "BarBot uses the front 3D camera to measure distance and scan your head.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -488,6 +499,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "BarBot-Info.plist";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription = "BarBot uses Bluetooth to connect to the HairBarbot cutter for testing.";
 				INFOPLIST_KEY_NSCameraUsageDescription = "BarBot uses the front 3D camera to measure distance and scan your head.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -552,6 +564,14 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = ../Vendor/StandardCyborgCocoa/StandardCyborgUI;
 		};
+		5C00000000000000000F0003 /* XCLocalSwiftPackageReference "../Vendor/AprilTag" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../Vendor/AprilTag;
+		};
+		5C00000000000000000F0006 /* XCLocalSwiftPackageReference "../CutterFusion" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../CutterFusion;
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -574,6 +594,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5C0000000000000000000D02 /* XCLocalSwiftPackageReference "../Vendor/StandardCyborgCocoa/StandardCyborgUI" */;
 			productName = StandardCyborgUI;
+		};
+		5C00000000000000000F0002 /* AprilTagC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5C00000000000000000F0003 /* XCLocalSwiftPackageReference "../Vendor/AprilTag" */;
+			productName = AprilTagC;
+		};
+		5C00000000000000000F0005 /* CutterFusion */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5C00000000000000000F0006 /* XCLocalSwiftPackageReference "../CutterFusion" */;
+			productName = CutterFusion;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

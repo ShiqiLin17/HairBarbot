@@ -60,7 +60,7 @@ Previews are exported from Canva and can lag behind the live deck.
 
 Full explanation: **[docs/cutter-tracking.md](docs/cutter-tracking.md)**. In short, three things work together:
 
-1. **IMU (BNO085) on the cutter.** When the cutter sits flat on the head it points along the scalp's surface
+1. **IMU (BNO055) on the cutter.** When the cutter sits flat on the head it points along the scalp's surface
    normal, so the direction it points picks out the spot (using the head's shape). Works everywhere, including
    the back of the head, but its heading drifts slowly and it's only right when the cutter is seated flat.
 2. **Two force sensors (FSRs) in the scalp face** (top-left and bottom-right). Both pressed = the cutter is
@@ -79,8 +79,8 @@ directions and points into spots.
 ## What's in the repo
 
 ```
-firmware/hairbarbot_handheld/  full firmware for a haircut (Maker-ESP32): guard drive, BNO085, force pads, clipper permit,
-                               serial link to the laptop controller
+firmware/hairbarbot_handheld/  full firmware for a haircut (Maker-ESP32): guard drive, BNO055, force pads,
+                               USB + Bluetooth link to the laptop controller and the iPhone apps
 firmware/guard_test_maker_esp32/  the team's bench test that got the guard mechanism working (serial commands)
 firmware/fsr_test/             streams the 3 force-pad voltages; RESULTS.md = chosen resistor (33k) + touch thresholds
 pc/app.py                      controller + API (python app.py --sim  /  --port /dev/cu.usbmodem...)
@@ -135,8 +135,7 @@ npm run demo          # starts the simulated controller + the live app
 Run `python3 app.py --port PORT --bench` (and `npm start` in `pc/live`). In the operator dashboard,
 **Skip calibration (bench)**, start a haircut in the client app, then click a spot (Top, Nape, Face…): the real
 guard moves to that spot's length while both force pads are pressed (or turn on **Pretend pads pressed**).
-The onboard LED lights when cutting would be allowed. Flash the firmware with `REQUIRE_IMU = false` for this,
-and set it back to `true` once the BNO085 is wired.
+The PC app shows when cutting would be allowed (the board has no clipper relay or LED output yet).
 
 ## 1b. Face, head and scalp (webcam + 3D)
 
@@ -192,18 +191,17 @@ as phone AR scans are (`--up z` otherwise).
 ## 2. Electronics (Maker-ESP32 in the sensor box on the cutter)
 
 **Final wiring:** the team's "BarBot Cutter Electronics" schematic (BarBotSchematicV3) plus Carlos's additions
-("V4": Hall sensor and a BNO055 IMU on I2C; KiCad files in [`design/schematic/`](design/schematic/)), as used by the tested guard firmware
-[`firmware/hairbarbot_guard/`](firmware/hairbarbot_guard/README.md).
+("V4": Hall sensor and a BNO055 IMU on I2C; KiCad files in [`design/schematic/`](design/schematic/)).
+The board has **no E-stop, trigger, clipper relay, vacuum relay or rolled-distance encoder** yet.
 
 | Maker-ESP32 pin | Connects to |
 |-----------|-------------|
 | Motor1 output (IO13 / IO27) | N20 guard motor M1 / M2 (onboard driver) |
 | IO26 / IO25 | N20 encoder C1 / C2 (encoder powered from 3.3 V) |
 | IO35 | Hall sensor OUT. VCC to **3.3 V** (not 5 V), GND. Magnet on the moving guard, sensor on a fixed part, 1–3 mm apart at the shortest length. An A1104 switch also needs 10 kΩ from OUT to 3.3 V |
-| IO36 / IO39 | force pads: top / bottom (FSR to 3.3 V, **33 kΩ** to GND, 100 nF to GND). IO36 / IO39 are labelled VP / VN on some boards. Thresholds: [`firmware/fsr_test/RESULTS.md`](firmware/fsr_test/RESULTS.md) |
+| IO36 / IO39 (/ IO34) | force pads: top / bottom (third pad optional) (FSR to 3.3 V, **33 kΩ** to GND, 100 nF to GND). IO36 / IO39 are labelled VP / VN on some boards. Thresholds: [`firmware/fsr_test/RESULTS.md`](firmware/fsr_test/RESULTS.md) |
 | IO21 / IO22 | BNO055 SDA / SCL (I2C address 0x28: ADR, PS0, PS1 to GND; Vin 3.3 V) |
-| IO33 / IO14 | BNO055 RST / INT (INT wired but not used) |
-| IO16 (onboard LED) | on when the guard is at its length and ready |
+| IO33 / IO14 | BNO055 RST / INT: **leave RST unwired** (motor noise on it reset the IMU; the Adafruit board pulls it high). INT unused |
 | DC jack | 6 V adapter (6–16 V works; at 6 V the 12 V N20 runs at about half speed). USB alone runs the ESP32 but not the motor |
 
 The guard firmware zeroes on the Hall sensor before every length change, counts the encoder in hardware (about
@@ -212,38 +210,51 @@ length. In Carlos's test, 7 moves in a row ended within about 2.3 mm. Commands a
 [`firmware/hairbarbot_guard/README.md`](firmware/hairbarbot_guard/README.md). CAD and print files:
 [`cad/d22_final/`](cad/d22_final/README.md).
 
-> `firmware/hairbarbot_handheld/` (the one the PC app talks to) still uses the old BNO085/SPI pins and needs porting
-> to these pins and settings before it's used with the app.
+### Firmware
+
+`firmware/hairbarbot_handheld` is the firmware for this board: the phone apps and the PC app (`pc/app.py`) talk to
+it. It runs the guard the same way as Carlos's tested guard firmware ([`firmware/hairbarbot_guard/`](firmware/hairbarbot_guard/README.md)),
+sets the **guard length** (1/2" to 1-3/4", 12.7–44.45 mm), streams the BNO055 IMU (IMUPLUS mode, no magnetometer)
+and the force pads, and takes the same commands over USB and Bluetooth. The full command list is at the top of
+the firmware file.
+
+Libraries for the Rev 3 firmware (Arduino Library Manager): **NimBLE-Arduino** (2.x), **ESP32Encoder**. The BNO055
+is driven through its registers, so it needs no library. The older stepper firmware and `firmware/bench_test` use
+**AccelStepper** and **Adafruit BNO055**.
+Board: **ESP32 Dev Module** (install "esp32 by Espressif" in Boards Manager). From the terminal with `arduino-cli`:
+```bash
+cd firmware/hairbarbot_handheld
+arduino-cli compile --fqbn esp32:esp32:esp32 .
+arduino-cli upload  --fqbn esp32:esp32:esp32:UploadSpeed=115200 -p /dev/cu.usbserial-XXXX .   # fast upload fails on our board
+```
+
+**Bluetooth:** the firmware also advertises as `HairBarbot-XXXX` (printed on USB at startup) and takes the
+same commands over Bluetooth (Nordic UART Service), so the iPhone can connect. USB keeps working at the same
+time. Test it with the **Cutter** tab in the BarBot app, or with a free app like nRF Connect.
 
 - **Not in the schematic yet: trigger, E-stop and clipper relay.** Until they're added, the board can't switch the
-  Flowbee: the user runs it and cuts only while the LED (and the app) say it's OK. Add them (set `PIN_TRIGGER`,
-  `PIN_ESTOP`, `PIN_CLIPPER` in the firmware) **before any test on a person**.
+  Flowbee: the user runs it and cuts only while the app says it's OK. Add them **before any test on a person**.
 - **Mains:** switch the clipper with an enclosed low-voltage outlet relay (e.g. IoT Power Relay) on a GFCI strip.
   Never hand-wire 120 V. Have RASTIC check it before first power-up.
-- **IMU mounting:** mount the BNO085 so its Z axis points from the cutter toward the scalp. Otherwise change
-  `CLIP_AXIS` in `pc/config.py`. The firmware uses its *game rotation vector* (no compass), so the motor's
-  magnet can't disturb it; the tags correct its slow heading drift.
+- **IMU mounting:** any orientation works for the iPhone app (BarBot's **Calibrate IMU** measures it). For the PC app,
+  mount the BNO055 so its Z axis points from the cutter toward the scalp, or change `CLIP_AXIS` in `pc/config.py`.
 - **AprilTags (36h11):** `python3 pc/vision/cutter_tags.py --print tags.png`, print at 100%, check the 50 mm bar, glue
   them on the tag plates. Then measure where each tag sits on the cutter (from the CAD) into `TAGS` in
   `pc/config.py` (the numbers there now are placeholders).
-
-Arduino IDE: board **ESP32 Dev Module** ("esp32 by Espressif" in Boards Manager). Library: **Adafruit BNO08x**.
-From the terminal: `arduino-cli compile --fqbn esp32:esp32:esp32 <folder>` then
-`arduino-cli upload -p /dev/cu.usbserial-XXXX --fqbn esp32:esp32:esp32 <folder>`.
 
 ## 3. Bring-up order (one thing at a time)
 1. Flash `firmware/guard_test_maker_esp32` and follow its commands (`HELP`): `M119` for the switch, encoder and
    force sensors, `M100 S60 P500` to check the motor direction, `G28` to home, `G1 X20` to move.
    Use `M92` to find counts per mm (measure with calipers), and note `PWM_MIN` and `HOME_MM`.
-2. Copy those numbers into `firmware/hairbarbot_handheld` (marked MEASURE), and the force-pad readings (in the
-   air / resting on a head) into `FSR_ON` / `FSR_OFF` in `pc/config.py`.
+2. Put the force-pad readings (in the air / resting on a head) into `FSR_ON` / `FSR_OFF` in `pc/config.py`.
+   The guard numbers (1178 counts per mm, directions) are already in `firmware/hairbarbot_handheld`.
 3. Tags: `python3 pc/vision/cutter_tags.py --camera 0` should draw the cutter's axes on the tags.
 4. Flash `firmware/hairbarbot_handheld`, then run the controller and `npm start` in `pc/live`:
    ```
    python3 app.py --port /dev/cu.usbserial-XXXX --camera 0 --head female   # or male, "57 cm", vision/profiles/<you>.json
    ```
    `--camera 0` turns on head tracking and the tag sightings (webcam on the table, facing the user).
-   The firmware prints `ERR IMU not found` at start-up if the BNO085's SPI wiring is off.
+   The firmware prints `ERR IMU not found on I2C` at start-up if the BNO055's wiring is off.
 
 ## 4. Calibrate on each user
 In the operator dashboard: **Start calibration** → for each spot (top, back, left, right), place the cutter flat
