@@ -176,19 +176,29 @@ as phone AR scans are (`--up z` otherwise).
 
 ## 2. Electronics (Maker-ESP32 in the sensor box on the cutter)
 
-Pins follow the team's **"BarBot Cutter Electronics" schematic (BarBotSchematicV3)**; the guard pins were proven on
-the breadboard with `firmware/guard_test_maker_esp32`. They're set at the top of the firmware.
+**Final wiring:** the team's "BarBot Cutter Electronics" schematic (BarBotSchematicV3) plus Carlos's additions
+("V4": Hall sensor and a BNO055 IMU on I2C), as used by the tested guard firmware
+[`firmware/hairbarbot_guard/`](firmware/hairbarbot_guard/README.md).
 
 | Maker-ESP32 pin | Connects to |
 |-----------|-------------|
 | Motor1 output (IO13 / IO27) | N20 guard motor M1 / M2 (onboard driver) |
 | IO26 / IO25 | N20 encoder C1 / C2 (encoder powered from 3.3 V) |
-| IO35 | home: Waveshare Hall Sensor module **DOUT** (VCC to **3.3 V**, not 5 V; GND; AOUT unused), triggered by a magnet on the guard at its shortest end (`HOME_PIN = 35`). Check with `?` → `HOME_SENSOR magnet / no magnet`; flip `HOME_ACTIVE_LOW` if backwards, flip the magnet if the module's LED never lights |
-| IO36 / IO39 (/ IO34) | force sensors TOUCH1 / TOUCH2 (/ TOUCH3): FSR to 3.3 V, resistor to GND |
-| IO18 / IO19 / IO23 / IO5 | BNO085 SPI: SCK / MISO / MOSI / CS (PS0 and PS1 tied to 3.3 V) |
-| IO14 / IO33 | BNO085 INT / RST (set the board's Motor and IO switch to IO for M3) |
-| IO16 (onboard LED) | lights when cutting is allowed at this spot |
+| IO35 | Hall sensor OUT. VCC to **3.3 V** (not 5 V), GND. Magnet on the moving guard, sensor on a fixed part, 1–3 mm apart at the shortest length. An A1104 switch also needs 10 kΩ from OUT to 3.3 V |
+| IO36 / IO39 | force pads: top / bottom (FSR to 3.3 V, resistor to GND) |
+| IO21 / IO22 | BNO055 SDA / SCL (I2C address 0x28: ADR, PS0, PS1 to GND; Vin 3.3 V) |
+| IO33 / IO14 | BNO055 RST / INT (INT wired but not used) |
+| IO16 (onboard LED) | on when the guard is at its length and ready |
 | DC jack | 6 V adapter (6–16 V works; at 6 V the 12 V N20 runs at about half speed). USB alone runs the ESP32 but not the motor |
+
+The guard firmware zeroes on the Hall sensor before every length change, counts the encoder in hardware (about
+1178 counts per mm of guard travel) and always finishes moving outward, so the nut's slack never ends up in the cut
+length. In Carlos's test, 7 moves in a row ended within about 2.3 mm. Commands and tools:
+[`firmware/hairbarbot_guard/README.md`](firmware/hairbarbot_guard/README.md). CAD and print files:
+[`cad/d22_final/`](cad/d22_final/README.md).
+
+> `firmware/hairbarbot_handheld/` (the one the PC app talks to) still uses the old BNO085/SPI pins and needs porting
+> to these pins and settings before it's used with the app.
 
 - **Not in the schematic yet: trigger, E-stop and clipper relay.** Until they're added, the board can't switch the
   Flowbee: the user runs it and cuts only while the LED (and the app) say it's OK. Add them (set `PIN_TRIGGER`,
