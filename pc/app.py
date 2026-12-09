@@ -210,10 +210,21 @@ if __name__ == "__main__":
     ap.add_argument("--bench", action="store_true",
                     help="no IMU yet: pick the cutter's spot in the operator dashboard; the real guard follows it")
     ap.add_argument("--imu-drift", type=float, default=2.0, help="simulation: IMU heading drift, deg per minute")
+    ap.add_argument("--lan", action="store_true",
+                    help="also listen on the Wi-Fi, so the HairBarbot iPhone app can connect (same network only)")
     a = ap.parse_args()
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
     app = create_app(sim=a.sim, port=a.port, speedup=a.speedup, head=a.head, camera=a.camera,
                      sim_camera=not a.no_sim_camera, sim_tags=not a.no_sim_tags, imu_drift=a.imu_drift,
                      bench=a.bench)
     print(f"HairBarbot controller on http://localhost:{a.http}  ({'SIMULATION' if a.sim else 'REAL BOARD'}{', BENCH MODE' if a.bench else ''})")
-    app.run(host="127.0.0.1", port=a.http, threaded=True)
+    if a.lan:
+        import socket
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+                sk.connect(("10.255.255.255", 1))
+                ip = sk.getsockname()[0]
+        except OSError:
+            ip = "<this PC's Wi-Fi address>"
+        print(f"iPhone app: connect to  {ip}:{a.http}  (phone on the same Wi-Fi)")
+    app.run(host="0.0.0.0" if a.lan else "127.0.0.1", port=a.http, threaded=True)
