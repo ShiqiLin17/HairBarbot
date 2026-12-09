@@ -219,8 +219,8 @@ const uint8_t PIN_FSR[3] = {36, 39, 34};      // force sensors TOUCH1..3 (analog
 const float GUARD_MIN = 12.7;          // 1/2": the hard stop
 const float GUARD_MAX = 44.45;         // 1-3/4"
 const float JOG_MAX_MM = 10.0;
-const int   MOTOR_DIR = 1;             // flip to -1 if positive power moves the guard IN
-const int   ENC_DIR = -1;              // flip if moving OUT makes the count go down. -1: measured 2026-12-03
+const int   MOTOR_DIR = -1;            // flip to -1 if positive power moves the guard IN
+const int   ENC_DIR = 1;               // flip if moving OUT makes the count go down. -1: measured 2026-12-03
                                        // (+ power moved it out while the raw count went down)
 const float DEFAULT_COUNTS_PER_MM = 1178.0;   // 4x counts per mm of guard travel (Dec 7 calipers test)
 // Motor power, % (the guard firmware's 0..255 PWM values / 2.55)
