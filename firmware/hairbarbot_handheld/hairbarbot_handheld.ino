@@ -1,6 +1,40 @@
 /*
+  HairBarbot FINAL firmware - moves the guard motor and talks to the app (Maker-ESP32)
+  ====================================================================================
+  Based on firmware/hairbarbot_handheld on branch cutter-bluetooth-rev3 (5ce4ca7, Dec 9 2026). Same Bluetooth
+  and USB protocol, so the BarBot app and pc/app.py work unchanged. WHERE THE OLDER NOTES BELOW DISAGREE
+  WITH THIS BLOCK, THIS BLOCK IS RIGHT.
+
+  PlatformIO: environment "final" (the libraries install themselves).
+
+  WHAT CHANGED
+    1. Every length change re-zeroes on the Hall sensor first (the default now), then moves out:
+         in until the magnet is seen -> out until it lets go (= the ZERO) -> out to the length.
+       The zero and the last move are both outward, so nut slack doesn't end up in the hair length.
+    2. HOME does the same and never touches the hard stop. HALLCAL isn't needed any more (the Hall sensor
+       is read as a switch). HOME STOP still exists as a fallback.
+    3. Lengths shorter than the Hall zero can't be reached: they go to the shortest reachable length
+       (trigger length + 0.5 mm) and the board says so, instead of an ERR on every command.
+    4. Automatic lengths (G, from the PC app) wait until the cutter is LIFTED: re-zeroing runs the guard in
+       to its shortest, which must not happen on the head. LIFTWAIT 0 turns this off. L / HOME don't wait.
+    5. No magnet found, or the sensor stuck on = motor off and FAULT, never a harder push.
+
+  WIRING
+    Motor M1 / M2 -> Motor1 terminals (IO13 / IO27)      Encoder C1 / C2 -> IO26 / IO25, VCC 3.3V, GND
+    Hall OUT      -> IO35, VCC 3.3V (not 5V), GND; a bare A1104 also needs 10k from OUT to 3.3V
+    Force pads    -> IO36 bottom left, IO39 top, IO34 bottom right (33k to GND each)
+    BNO055        -> SDA IO21, SCL IO22, 3.3V, GND; leave RST (IO33) UNPLUGGED
+    DC jack 12 V (motor). USB for flashing.
+
+  FIRST-TIME SETUP (once, saved on the board). Start with the guard about 20 mm out.
+    1. D 40 200     the guard must move OUT, and "counts" must go up. If not, swap M1 and M2
+    2. HALL         level 1 away from the magnet, 0 next to it. If it never changes, flip the magnet
+    3. HOME         then measure the guard with calipers and send  TRIGLEN <what you measured>
+    4. L 25.4       measure: it should be 25.4
+  THIS FIRMWARE CAN'T SWITCH THE FLOWBEE OFF: the board has no clipper relay, trigger or E-stop.
+
+  ---- Older notes (protocol and command list) ----
   HairBarbot handheld - firmware for the Rev 3/4 cutter board (Maker-ESP32)
-  ==========================================================================
   The GUARD slides out of the cutter on an M4 lead screw driven by an N20 DC motor with an encoder.
   How far it sticks out sets how long the hair is left: 1/2" (12.7 mm, against the hard stop) up to
   1-3/4" (44.45 mm).
@@ -156,6 +190,7 @@
     4. The motor never moves on its own at power-up.
 */
 
+#include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
 #include <ESP32Encoder.h>
@@ -209,6 +244,13 @@ const float HH_FLOOR_MM = GUARD_MIN + 0.7;   // HH (homed): below this without t
 const float HH_APPROACH_MM = 1.5;      // HH: fast to this far outside the known switch point, then creep
 const float HH_CLEAR_MM = 0.5;         // HH: started on the magnet: out this far past the release
 const float HH_MAX_OUT_MM = 6.0;       // HH: no release within this much outward travel = FAULT
+const float TRIG_DEFAULT_MM = 15.1;    // guard length at the Hall zero until TRIGLEN measures it
+const float MIN_OVER_TRIG_MM = 0.5;    // shortest length = the zero + this (the last move must be outward)
+const float ZERO_PAST_MM = 3.0;        // zeroing: this far past the zero without the Hall switching = FAULT
+const float HALL_FAR_MM = 5.0;         // a magnet seen this far outside the zero = sensor fault, don't move
+const float ZERO_SHIFT_WARN_MM = 1.5;  // the zero moved more than this since the last one: say so
+const int   PAD_ON = 600, PAD_OFF = 400;   // force pad touched / released, raw ADC (same as pc/config.py)
+const unsigned long LIFT_MS = 150;     // pads released this long = the cutter is lifted
 const float PRE_IN_MM = 1.0;           // no-Hall mode: a shorter length goes this far past, then out
 const float SCAN_TRAVEL_MM = 20.0;     // Hall scan: motor travel (more than the slack + the magnet's range)
 const float MIN_HALL_RANGE_MV = 150.0; // home vs far must differ at least this much
@@ -269,13 +311,20 @@ uint8_t rxLen = 0;
 
 // Saved guard settings (from the guard firmware)
 struct GuardSettings {
-  bool  hallMode = false;              // zero with the Hall sensor
-  bool  hallCal = false;               // HALLCAL done
-  float hallHome = 0, hallFar = 0, hallTrig = 0;   // mV
-  float trigLen = GUARD_MIN + 1.0f;    // guard length at the trigger crossing (going out)
+  bool  hallMode = true;               // zero with the Hall sensor before every length change
+  bool  hallCal = true;                // used as a switch: nothing to learn
+  float hallHome = 0, hallFar = 3300, hallTrig = 1650;   // mV (low = magnet)
+  float trigLen = TRIG_DEFAULT_MM;    // guard length at the trigger crossing (going out)
   bool  trigManual = false;            // trigLen measured with calipers (TRIGLEN) instead of estimated
   float backlashMm = 0;                // slack between nut and guard
 } gcfg;
+
+// Lengths from a program (G) wait here until the cutter is lifted off the head.
+bool liftWait = true;                  // LIFTWAIT 0|1, saved
+float heldMm = NAN;                    // the length that's waiting
+bool padsTouched = false;              // IO36 or IO39 pressed (with hysteresis)
+unsigned long padsFreeSince = 0;
+bool homingByHall = false;             // this zero is a HOME: print EVT HOME
 
 // Moves run as a short list of steps, one at a time, from the 5 ms control tick.
 enum Step : uint8_t { STEP_IDLE, STEP_HOMING, STEP_ZERO_IN, STEP_ZERO_OUT, STEP_MOVING, STEP_SCAN_HOME,
@@ -418,6 +467,8 @@ void brakeNow() {
 void motorOff() {
   testUntil = 0;
   brakeUntil = 0;
+  heldMm = NAN;
+  homingByHall = false;
   step = STEP_IDLE;
   job = JOB_NONE;
   planLen = planIdx = 0;
@@ -478,7 +529,7 @@ void pollHall() {
   if (pwmNow < 0 && hallLimitOn()) {
     brakeNow();
     if (step == STEP_TEST) testUntil = millis();
-    if (step != STEP_HH_IN) replyf("EVT HALL_LIMIT %.2f (stopped moving in: the Hall sees the magnet)", lengthMm());
+    if (step != STEP_HH_IN && step != STEP_ZERO_IN) replyf("EVT HALL_LIMIT %.2f (stopped moving in: the Hall sees the magnet)", lengthMm());
   }
   if (!hallLog) return;
   unsigned long now = millis();
@@ -490,10 +541,11 @@ void pollHall() {
 
 // ---------------------------------------------------------------- Saved guard settings
 void saveGuard() {
-  guardPrefs.putBytes("cfg", &gcfg, sizeof(gcfg));
+  guardPrefs.putBytes("final1", &gcfg, sizeof(gcfg));   // new key: the old one had hall mode off
 }
 void loadGuard() {
-  if (guardPrefs.getBytesLength("cfg") == sizeof(gcfg)) guardPrefs.getBytes("cfg", &gcfg, sizeof(gcfg));
+  if (guardPrefs.getBytesLength("final1") == sizeof(gcfg)) guardPrefs.getBytes("final1", &gcfg, sizeof(gcfg));
+  liftWait = guardPrefs.getBool("liftwait", true);
   hhZero = guardPrefs.getFloat("hhZero", NAN);      // own keys: changing gcfg's size would reset it
   hhIn = guardPrefs.getFloat("hhIn", NAN);
 }
@@ -501,6 +553,11 @@ void loadGuard() {
 // ---------------------------------------------------------------- Moves, step by step
 void finishJob();
 bool setLength(float t);
+
+// The shortest length that can be set.
+float shortestMm() {
+  return gcfg.hallMode ? fmaxf(SOFT_MIN_MM, gcfg.trigLen + MIN_OVER_TRIG_MM) : SOFT_MIN_MM;
+}
 
 void addStage(Step s, float target) {
   if (planLen < 4) plan[planLen++] = {s, target};
@@ -541,6 +598,7 @@ void startPlan(Job j) {
 
 void finishJob() {
   Job j = job;
+  homingByHall = false;
   step = STEP_IDLE;
   job = JOB_NONE;
   planLen = planIdx = 0;
@@ -594,15 +652,6 @@ void stopReached() {
       replyf("EVT HOME %.2f", GUARD_MIN);
       stageDone(false);
       break;
-    case STEP_ZERO_IN:
-      setPosition(GUARD_MIN, GUARD_MIN);
-      homed = true;
-      if (hallFrac(hallMv()) < 0.6f) {
-        fault("ZERO: at the hard stop but the Hall doesn't see the magnet (check sensor/magnet, then HALLCAL)");
-        return;
-      }
-      stageDone(false);
-      break;
     case STEP_SCAN_HOME:
       setPosition(GUARD_MIN, GUARD_MIN);
       homed = true;
@@ -612,7 +661,7 @@ void stopReached() {
   }
 }
 
-bool stopIsGoal() { return step == STEP_ZERO_IN || step == STEP_SCAN_HOME; }   // HOMING checks its own (100 ms)
+bool stopIsGoal() { return step == STEP_SCAN_HOME; }   // HOMING checks its own (100 ms)
 
 // Hall scan done: work out the trigger level (the guard firmware's hallScan).
 void finishScan() {
@@ -702,16 +751,41 @@ void runStep() {
       setMotor(OUT_PCT);
       break;
     }
-    case STEP_ZERO_IN:
-      if (hallFrac(hallMv()) > 0.75f) { stageDone(true); break; }   // the magnet is close
-      setMotor(-IN_PCT);
+    case STEP_ZERO_IN:                               // in until the Hall sees the magnet
+      if (hallLevel == 0 && pwmNow == 0 && homed && lengthMm() > gcfg.trigLen + HALL_FAR_MM) {
+        fault("HALL_STUCK (sees a magnet while the guard is far out: check IO35 and its wiring)");
+        break;
+      }
+      if (hallLevel == 0) { stageDone(true); break; }
+      if (homed && lengthMm() < gcfg.trigLen - ZERO_PAST_MM) {
+        fault("NO_MAGNET (went well past the zero and the Hall never switched: sensor or magnet moved?)");
+        break;
+      }
+      if (homeStartC - counts() > (long)((GUARD_MAX - GUARD_MIN + 1) * countsPerMm)) {
+        fault("NO_MAGNET (went in the whole travel and the Hall never switched)");
+        break;
+      }
+      // fast only while we know we're well outside the magnet, then creep
+      setMotor(homed && lengthMm() > gcfg.trigLen + HH_APPROACH_MM ? -IN_PCT : -HH_PCT);
       break;
-    case STEP_ZERO_OUT:
-      if (hallFrac(hallMv()) < 0.5f) {               // crossed the trigger going out: the ZERO
-        setPosition(gcfg.trigLen + gcfg.backlashMm, gcfg.trigLen);
+    case STEP_ZERO_OUT:                              // out until it lets go: the ZERO (the nut is pushing outward)
+      if (hallLevel == 1) {
+        long edge = hallEdgeSeq != hhSeq0 ? hallEdgeC : counts();
+        float was = edge / countsPerMm + offsetMm - gcfg.backlashMm;   // where we thought the guard was
+        float since = (counts() - edge) / countsPerMm;
+        if (homed && fabsf(was - gcfg.trigLen) > ZERO_SHIFT_WARN_MM)
+          replyf("EVT ZERO_SHIFT %.2f (more than %.1f mm since the last zero: check the nut and the magnet)",
+                 was - gcfg.trigLen, ZERO_SHIFT_WARN_MM);
+        setPosition(gcfg.trigLen + gcfg.backlashMm + since, gcfg.trigLen + since);
+        homed = true;
         zeroed = true;
         replyf("EVT ZEROED %.2f", gcfg.trigLen);
-        stageDone(true);
+        if (homingByHall) { targetMm = gcfg.trigLen; replyf("EVT HOME %.2f", gcfg.trigLen); }
+        stageDone(planIdx + 1 >= planLen);           // a length follows: keep going out without stopping
+        break;
+      }
+      if (counts() - homeStartC > (long)(HH_MAX_OUT_MM * countsPerMm)) {
+        fault("HALL_STUCK (went out 6 mm and the Hall still sees a magnet: check IO35 and its wiring)");
         break;
       }
       setMotor(OUT_PCT);
@@ -870,6 +944,25 @@ bool startHome() {
   return true;
 }
 
+// HOME: in to the magnet, back out to the zero. Never touches the hard stop.
+bool startZeroHome() {
+  if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return false; }
+  if (manualHoming) { reply("ERR finish manual homing first (H 1 or H 0)"); return false; }
+  if (busy()) { reply("ERR busy"); return false; }
+  if (hallLevel < 0) { reply("ERR the Hall reading is in between: check IO35, 3.3V and GND"); return false; }
+  float from = lengthMm();
+  planLen = 0;
+  addStage(STEP_ZERO_IN, 0);
+  addStage(STEP_ZERO_OUT, 0);
+  zeroed = false;
+  homingByHall = true;
+  targetMm = gcfg.trigLen;
+  replyf("EVT CHANGING %.2f %.2f", from, targetMm);
+  if (!gcfg.trigManual) reply("NOTE the zero length isn't measured yet: after HOME, calipers, then TRIGLEN <mm>");
+  startPlan(JOB_LENGTH);
+  return true;
+}
+
 bool startHallHome() {
   if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return false; }
   if (manualHoming) { reply("ERR finish manual homing first (H 1 or H 0)"); return false; }
@@ -893,12 +986,12 @@ bool setLength(float t) {
     replyf("ERR %.2f mm is outside %.2f to %.2f mm", t, GUARD_MIN, GUARD_MAX);
     return false;
   }
-  if (t < SOFT_MIN_MM) {
-    replyf("OK %.2f mm is closer to the hard stop than %.2f: going to %.2f (HOME goes to the stop)", t,
-           SOFT_MIN_MM, SOFT_MIN_MM);
-    t = SOFT_MIN_MM;
+  if (t < shortestMm()) {
+    replyf("OK %.2f mm is too short to reach: going to the shortest, %.2f", t, shortestMm());
+    t = shortestMm();
   }
-  t = clampf(t, SOFT_MIN_MM, GUARD_MAX);
+  t = clampf(t, shortestMm(), GUARD_MAX);
+  heldMm = NAN;                                      // a newer length replaces one that was waiting
   if (busy()) {
     if (step == STEP_TEST || job == JOB_SCAN || job == JOB_ZERO) { reply("ERR busy"); return false; }
     pendingMm = t;                                   // after the current change
@@ -908,12 +1001,7 @@ bool setLength(float t) {
   float from = lengthMm();
   planLen = 0;
   if (gcfg.hallMode) {
-    if (!gcfg.hallCal) { reply("ERR Hall mode: run HALLCAL first (or HALLMODE 0)"); return false; }
-    if (t < gcfg.trigLen + 0.2f) {
-      replyf("ERR %.2f mm: lengths between 1/2\" (%.2f) and the trigger (%.2f) can't be set outward. Use HOME or %.2f+",
-             t, GUARD_MIN, gcfg.trigLen, gcfg.trigLen + 0.2f);
-      return false;
-    }
+    if (hallLevel < 0) { reply("ERR the Hall reading is in between: check IO35, 3.3V and GND"); return false; }
     addStage(STEP_ZERO_IN, 0);
     addStage(STEP_ZERO_OUT, 0);
     addStage(STEP_MOVING, t + 0.8f * DEADBAND_MM);   // approach outward: aim a hair long so it stops centred
@@ -1289,7 +1377,9 @@ void printStatus() {
   replyf("hall mode %s  hall %.0f mV (%.0f%% toward home)  learned: %s home %.0f far %.0f trigger %.0f",
          gcfg.hallMode ? "ON" : "off", mv, 100 * hallFrac(mv), gcfg.hallCal ? "yes" : "NO", gcfg.hallHome,
          gcfg.hallFar, gcfg.hallTrig);
-  replyf("trigger length %.2f mm (%s)", gcfg.trigLen, gcfg.trigManual ? "measured" : "estimated");
+  replyf("trigger length %.2f mm (%s)  shortest length %.2f", gcfg.trigLen,
+         gcfg.trigManual ? "measured" : "NOT MEASURED: HOME, calipers, TRIGLEN", shortestMm());
+  replyf("liftwait %d  pads %s  waiting length %.2f", liftWait ? 1 : 0, padsTouched ? "touched" : "free", heldMm);
   replyf("Hall level %d  HHZERO %.3f  switch-on %.3f mm", hallLevel, hhZero, hhIn);
   replyf("IMU %s  force %d %d %d", imuOk() ? "ok" : "MISSING", analogRead(PIN_FSR[0]), analogRead(PIN_FSR[1]),
          analogRead(PIN_FSR[2]));
@@ -1299,6 +1389,8 @@ void printStatus() {
 bool isWord(const char* cmd, const char* a, const char* b) {
   return strcmp(cmd, a) == 0 || (b && strcmp(cmd, b) == 0);
 }
+
+bool liftedNow() { return !padsTouched && millis() - padsFreeSince >= LIFT_MS; }
 
 void handleLine(char* line) {
   for (char* p = line; *p; p++) *p = toupper((unsigned char)*p);
@@ -1341,17 +1433,22 @@ void handleLine(char* line) {
   }
   if (isWord(cmd, "G", nullptr)) {                           // re-sent often by programs: act on real changes only
     if (state == ST_FAULT || manualHoming || !arg || !parseNum(arg, v)) return;
-    if (gcfg.hallMode && !gcfg.hallCal) return;     // setLength would ERR 50 times a second
-    v = clampf(v, GUARD_MIN, GUARD_MAX);
-    if (!homed) return;                             // HOME first (only when asked)
-    v = fmaxf(v, SOFT_MIN_MM);
-    if (fabsf(v - targetMm) >= 0.5f) setLength(v);
+    if (!homed || hallLevel < 0) return;            // HOME first (only when asked)
+    v = clampf(v, shortestMm(), GUARD_MAX);
+    if (fabsf(v - targetMm) < 0.5f) { heldMm = NAN; return; }   // already there, or on the way
+    if (liftWait && (busy() || !liftedNow())) {     // moving or on the head: wait until it's lifted (pollLift)
+      if (isnan(heldMm) && padsTouched) replyf("EVT LIFT (lift the cutter: the guard then goes to %.2f)", v);
+      heldMm = v;
+      return;
+    }
+    setLength(v);
     return;
   }
   if (isWord(cmd, "H", "HOME")) {
     if (state == ST_FAULT) { reply("ERR reset first"); return; }
     if (!arg) {
-      if (!isnan(hhZero)) startHallHome();
+      if (gcfg.hallMode) startZeroHome();
+      else if (!isnan(hhZero)) startHallHome();
       else {
         reply("OK no HHZERO saved: homing against the hard stop (then HH + HHZERO AUTO to home with the Hall)");
         startHome();
@@ -1449,7 +1546,7 @@ void handleLine(char* line) {
   if (isWord(cmd, "ZERO", nullptr)) {
     if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return; }
     if (busy() || manualHoming) { reply("ERR busy"); return; }
-    if (!gcfg.hallMode || !gcfg.hallCal) { reply("ERR ZERO needs the Hall sensor: HALLMODE 1, then HALLCAL"); return; }
+    if (!gcfg.hallMode || hallLevel < 0) { reply("ERR ZERO needs the Hall sensor: HALLMODE 1, and check HALL"); return; }
     planLen = 0;
     addStage(STEP_ZERO_IN, 0);
     addStage(STEP_ZERO_OUT, 0);
@@ -1459,6 +1556,7 @@ void handleLine(char* line) {
   if (isWord(cmd, "HALLCAL", nullptr)) {
     if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return; }
     if (busy() || manualHoming) { reply("ERR busy"); return; }
+    if (gcfg.hallMode) { reply("OK HALLCAL isn't needed: HOME, measure with calipers, then TRIGLEN <mm>"); return; }
     planLen = 0;
     addStage(STEP_SCAN_HOME, 0);
     addStage(STEP_SCAN_OUT, 0);
@@ -1480,24 +1578,45 @@ void handleLine(char* line) {
     if (arg) {
       if (busy()) { reply("ERR busy"); return; }
       gcfg.hallMode = arg[0] == '1';
+      heldMm = NAN;
       saveGuard();
     }
     replyf("OK hall mode %d%s", gcfg.hallMode ? 1 : 0,
-           gcfg.hallMode && !gcfg.hallCal ? " (not learned yet: run HALLCAL)" : "");
+           gcfg.hallMode ? "" : " (lengths are less accurate: no zero before each change)");
+    return;
+  }
+  if (isWord(cmd, "LIFTWAIT", nullptr)) {
+    if (arg) {
+      liftWait = arg[0] == '1';
+      guardPrefs.putBool("liftwait", liftWait);
+      heldMm = NAN;
+    }
+    replyf("OK liftwait %d%s", liftWait ? 1 : 0, liftWait ? "" : " (the guard can move while it's on the head)");
     return;
   }
   if (isWord(cmd, "TRIGLEN", nullptr)) {
     if (arg && strcmp(arg, "AUTO") == 0) {
+      if (busy()) { reply("ERR busy"); return; }
       gcfg.trigManual = false;
+      gcfg.trigLen = TRIG_DEFAULT_MM;
+      homed = zeroed = false;                        // the old position no longer fits
       saveGuard();
-      reply("OK trigger length will be estimated at the next HALLCAL");
-    } else if (arg && parseNum(arg, v) && v > GUARD_MIN && v < GUARD_MIN + 10) {
-      bool atTrig = zeroed && !busy() && fabsf(lengthMm() - gcfg.trigLen) < 0.1f;
-      gcfg.trigLen = v;
+      replyf("OK trigger length back to the default %.2f mm: send HOME", TRIG_DEFAULT_MM);
+    } else if (arg && parseNum(arg, v) && v > GUARD_MIN && v < GUARD_MAX) {
+      if (busy()) { reply("ERR busy"); return; }
+      if (!zeroed) { reply("ERR TRIGLEN: send HOME first, measure, then TRIGLEN <mm> before moving it"); return; }
+      // v = the guard NOW. It rolled on a little after the zero, so take that off.
+      float trig = v - (lengthMm() - gcfg.trigLen);
+      if (trig < GUARD_MIN + 0.3f || trig > GUARD_MIN + 10) {
+        replyf("ERR TRIGLEN: that puts the zero at %.2f mm, which can't be right. Measure again", trig);
+        return;
+      }
+      gcfg.trigLen = trig;
       gcfg.trigManual = true;
       saveGuard();
-      if (atTrig) setPosition(v + gcfg.backlashMm, v);
-      replyf("OK trigger length %.2f mm (saved)", v);
+      setPosition(v + gcfg.backlashMm, v);
+      targetMm = v;
+      replyf("OK trigger length %.2f mm (saved). Shortest length is now %.2f", trig, shortestMm());
     } else if (!arg) {
       replyf("OK trigger length %.2f mm (%s)", gcfg.trigLen, gcfg.trigManual ? "measured" : "estimated");
     } else reply("ERR TRIGLEN <mm>: the guard length at the trigger, e.g. TRIGLEN 13.6");
@@ -1570,7 +1689,7 @@ void handleLine(char* line) {
   if (isWord(cmd, "HELP", nullptr)) {
     reply("Length: L <mm> | <mm> | LI 1 1/4 | G <mm> | HOME | HOME STOP | ZERO | MOVE <mm> | STOP | R");
     reply("Manual homing: H M, J <mm>, H 1 (H 0 cancels)    Hall home: HH | HHZERO <mm>/AUTO/0");
-    reply("Setup: K/CPM <counts/mm> | BACKLASH <mm> | HALLMODE 0/1 | HALLCAL | TRIGLEN <mm>/AUTO");
+    reply("Setup: K/CPM <counts/mm> | BACKLASH <mm> | HALLMODE 0/1 | HALLCAL | TRIGLEN <mm>/AUTO | LIFTWAIT 0/1");
     reply("Motor/IMU: D <pwr> <ms> | I | IC | IC 0 | IMU 1/0    Info: STATUS (?) | HALL | HALLLOG 1/0");
     return;
   }
@@ -1636,6 +1755,15 @@ void pollForce() {
   fsr[i] = (3 * fsr[i] + analogRead(PIN_FSR[i])) / 4;
 }
 
+// Is the cutter on the head? Then start a waiting length as soon as it's lifted.
+void pollLift() {
+  if (padsTouched ? (fsr[0] < PAD_OFF && fsr[1] < PAD_OFF) : (fsr[0] > PAD_ON || fsr[1] > PAD_ON)) {
+    padsTouched = !padsTouched;
+    if (!padsTouched) padsFreeSince = millis();
+  }
+  if (!isnan(heldMm) && liftedNow() && !busy() && state != ST_FAULT && !manualHoming) setLength(heldMm);
+}
+
 // ---------------------------------------------------------------- Setup / loop
 void setup() {
   // motor off first: M0 through the PWM channels, M1 held low
@@ -1668,12 +1796,7 @@ void setup() {
   startImuTask();                                    // reports "OK IMU started" or an ERR in ~1 s
   setupBluetooth();
   replyf("Counts per mm: %.2f   backlash %.2f mm   hall mode %d%s", countsPerMm, gcfg.backlashMm,
-         gcfg.hallMode ? 1 : 0, gcfg.hallMode && !gcfg.hallCal ? " (not learned: HALLCAL)" : "");
-  if (gcfg.hallMode && gcfg.hallCal) {
-    float mv = hallMv();
-    if (hallFrac(mv) < 0.6f)
-      replyf("ERR Hall reads %.0f mV but home was %.0f mV: the guard isn't at 1/2\"? Send HOME", mv, gcfg.hallHome);
-  }
+         gcfg.hallMode ? 1 : 0, gcfg.trigManual ? "" : " (zero not measured yet: HOME, calipers, TRIGLEN)");
   reply("HairBarbot guard ready - send HOME, then L <mm> (HELP for all commands)");
 }
 
@@ -1683,6 +1806,7 @@ void loop() {
   pollImu();
   pollHall();
   pollForce();
+  pollLift();
   unsigned long now = millis();
   if (now - lastControlMs >= CONTROL_MS) { lastControlMs = now; controlMotor(); }
   if (now - lastStatusMs >= STATUS_MS) { lastStatusMs = now; sendStatus(); }
