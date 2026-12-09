@@ -1,29 +1,16 @@
 :root {
-  --bg-top: #fbfbfc; --bg-bottom: #d9dde3; --ink: #15181d; --muted: #5d6570;
-  --panel: rgba(255, 255, 255, .86); --line: rgba(21, 24, 29, .12); --hover: rgba(21, 24, 29, .06);
+  --bg-top: #ffffff; --bg-bottom: #ffffff; --ink: #15181d; --muted: #5d6570;
+  --panel: rgba(255, 255, 255, .92); --line: rgba(21, 24, 29, .12); --hover: rgba(21, 24, 29, .06);
   --accent: #2563eb; --on-accent: #fff;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg-top: #4a5058; --bg-bottom: #1d2025; --ink: #eceff3; --muted: #a3acb6;
-    --panel: rgba(30, 33, 39, .86); --line: rgba(255, 255, 255, .13); --hover: rgba(255, 255, 255, .07);
-    --accent: #6ea0ff; --on-accent: #0b1220; color-scheme: dark;
-  }
-}
-:root[data-theme="dark"] {
-  --bg-top: #4a5058; --bg-bottom: #1d2025; --ink: #eceff3; --muted: #a3acb6;
-  --panel: rgba(30, 33, 39, .86); --line: rgba(255, 255, 255, .13); --hover: rgba(255, 255, 255, .07);
-  --accent: #6ea0ff; --on-accent: #0b1220; color-scheme: dark;
-}
-
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
 body {
   margin: 0; overflow: hidden; color: var(--ink);
   font: 13px/1.4 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
-  background: radial-gradient(130% 100% at 50% 30%, var(--bg-top), var(--bg-bottom));
+  background: #ffffff;
   -webkit-font-smoothing: antialiased;
 }
 button, input { font: inherit; color: inherit; }
