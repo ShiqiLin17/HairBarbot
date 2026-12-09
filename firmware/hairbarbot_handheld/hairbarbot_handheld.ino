@@ -33,6 +33,13 @@
     4. L 25.4       measure: it should be 25.4
   THIS FIRMWARE CAN'T SWITCH THE FLOWBEE OFF: the board has no clipper relay, trigger or E-stop.
 
+  TESTING FROM THE ARDUINO IDE (Serial Monitor, 115200 baud, line ending "Newline")
+    QUIET 1          stop the ST / EX / GS stream on USB so only the answers show (Bluetooth keeps it).
+                     Not saved: every restart is QUIET 0, so pc/app.py always gets its status lines.
+    HALLINV 1        Hall modules whose output goes HIGH next to the magnet (e.g. Waveshare Hall
+                     Sensor boards): flips the reading so level 0 = magnet, as the A1104 gives. Saved.
+                     Check with HALL: level 1 with the magnet away, 0 next to it.
+
   ---- Older notes (protocol and command list) ----
   HairBarbot handheld - firmware for the Rev 3/4 cutter board (Maker-ESP32)
   The GUARD slides out of the cutter on an M4 lead screw driven by an N20 DC motor with an encoder.
@@ -285,6 +292,8 @@ unsigned long brakeUntil = 0;          // braking (settling) until this time
 unsigned long testUntil = 0;           // motor test (D) running until this time
 unsigned long lastStatusMs = 0, lastExtraMs = 0, lastControlMs = 0, lastImuMs = 0;
 bool hallLog = false;                  // HALLLOG 1: HE / HR test lines
+bool usbQuiet = false;                 // QUIET 1: no ST / EX / GS on USB (Bluetooth keeps them). Not saved
+bool hallInvert = false;               // HALLINV 1: the module's output is high next to the magnet. Saved
 int hallLevel = -1;                    // A1104 output as a digital level (1 = high = no magnet), -1 = unknown
 long hallEdgeC = 0;                    // encoder count at the last level change (caught every loop pass)
 uint32_t hallEdgeSeq = 0;              // +1 per level change
@@ -422,6 +431,12 @@ void reply(const char* line) {
   bleSend(line);
 }
 
+// Status stream line: the phone always, USB unless QUIET 1.
+void streamLine(const char* line) {
+  if (!usbQuiet) Serial.println(line);
+  bleSend(line);
+}
+
 // Formatted reply (USB + phone).
 void replyf(const char* fmt, ...) {
   char buf[160];
@@ -501,8 +516,16 @@ float hallMv() {
   for (int i = 0; i < 8; i++) s += analogReadMilliVolts(PIN_HALL);
   return s / 8.0f;
 }
+// The Hall level from a reading: 0 = magnet, 1 = no magnet, -1 = in between (HALLINV flips it).
+int hallLevelOf(float mv) {
+  int lvl = mv < HALL_LOW_MV ? 0 : (mv > HALL_HIGH_MV ? 1 : -1);
+  if (lvl >= 0 && hallInvert) lvl = 1 - lvl;
+  return lvl;
+}
+
 // "how far toward the magnet": 0 = far, 1 = home (works whichever way the voltage goes)
 float hallFrac(float mv) {
+  if (hallInvert) mv = 3300 - mv;                    // as if the module went low next to the magnet
   float range = gcfg.hallHome - gcfg.hallFar;
   if (fabsf(range) < 1) return 0;
   return (mv - gcfg.hallFar) / range;
@@ -512,9 +535,8 @@ float hallFrac(float mv) {
 // A1104 level and the encoder count at each change (HH uses it). HALLLOG 1 also prints HE / HR.
 void pollHall() {
   int mv = analogReadMilliVolts(PIN_HALL);
-  int lvl = hallLevel;
-  if (mv < HALL_LOW_MV) lvl = 0;
-  else if (mv > HALL_HIGH_MV) lvl = 1;
+  int lvl = hallLevelOf(mv);
+  if (lvl < 0) lvl = hallLevel;                      // in between: keep the last level
   if (lvl != hallLevel) {
     bool first = hallLevel < 0;
     hallLevel = lvl;
@@ -546,6 +568,7 @@ void saveGuard() {
 void loadGuard() {
   if (guardPrefs.getBytesLength("final1") == sizeof(gcfg)) guardPrefs.getBytes("final1", &gcfg, sizeof(gcfg));
   liftWait = guardPrefs.getBool("liftwait", true);
+  hallInvert = guardPrefs.getBool("hallinv", false);
   hhZero = guardPrefs.getFloat("hhZero", NAN);      // own keys: changing gcfg's size would reset it
   hhIn = guardPrefs.getFloat("hhIn", NAN);
 }
@@ -1380,7 +1403,7 @@ void printStatus() {
   replyf("trigger length %.2f mm (%s)  shortest length %.2f", gcfg.trigLen,
          gcfg.trigManual ? "measured" : "NOT MEASURED: HOME, calipers, TRIGLEN", shortestMm());
   replyf("liftwait %d  pads %s  waiting length %.2f", liftWait ? 1 : 0, padsTouched ? "touched" : "free", heldMm);
-  replyf("Hall level %d  HHZERO %.3f  switch-on %.3f mm", hallLevel, hhZero, hhIn);
+  replyf("Hall level %d%s  HHZERO %.3f  switch-on %.3f mm", hallLevel, hallInvert ? " (HALLINV 1)" : "", hhZero, hhIn);
   replyf("IMU %s  force %d %d %d", imuOk() ? "ok" : "MISSING", analogRead(PIN_FSR[0]), analogRead(PIN_FSR[1]),
          analogRead(PIN_FSR[2]));
   reply("----");
@@ -1565,8 +1588,8 @@ void handleLine(char* line) {
   }
   if (isWord(cmd, "HALL", nullptr)) {
     float mv = hallMv();
-    replyf("HALL %.0f mV (%.0f%% toward home) level %d", mv, 100 * hallFrac(mv),
-           mv < HALL_LOW_MV ? 0 : (mv > HALL_HIGH_MV ? 1 : -1));
+    replyf("HALL %.0f mV (%.0f%% toward home) level %d%s", mv, 100 * hallFrac(mv), hallLevelOf(mv),
+           hallInvert ? " (HALLINV 1)" : "");
     return;
   }
   if (isWord(cmd, "HALLLOG", nullptr)) {
@@ -1583,6 +1606,23 @@ void handleLine(char* line) {
     }
     replyf("OK hall mode %d%s", gcfg.hallMode ? 1 : 0,
            gcfg.hallMode ? "" : " (lengths are less accurate: no zero before each change)");
+    return;
+  }
+  if (isWord(cmd, "QUIET", nullptr)) {
+    usbQuiet = arg && arg[0] == '1';
+    reply(usbQuiet ? "OK quiet: no ST/EX/GS on USB (QUIET 0 to bring them back)" : "OK status lines on USB");
+    return;
+  }
+  if (isWord(cmd, "HALLINV", nullptr)) {
+    if (arg) {
+      if (busy()) { reply("ERR busy"); return; }
+      hallInvert = arg[0] == '1';
+      guardPrefs.putBool("hallinv", hallInvert);
+      hallLevel = -1;                                // re-read the level the new way
+      homed = zeroed = false;                        // the old zero was found the other way round
+      updateState();
+    }
+    replyf("OK hallinv %d%s", hallInvert ? 1 : 0, hallInvert ? " (high = magnet). HOME again" : "");
     return;
   }
   if (isWord(cmd, "LIFTWAIT", nullptr)) {
@@ -1691,6 +1731,7 @@ void handleLine(char* line) {
     reply("Manual homing: H M, J <mm>, H 1 (H 0 cancels)    Hall home: HH | HHZERO <mm>/AUTO/0");
     reply("Setup: K/CPM <counts/mm> | BACKLASH <mm> | HALLMODE 0/1 | HALLCAL | TRIGLEN <mm>/AUTO | LIFTWAIT 0/1");
     reply("Motor/IMU: D <pwr> <ms> | I | IC | IC 0 | IMU 1/0    Info: STATUS (?) | HALL | HALLLOG 1/0");
+    reply("Testing: QUIET 1/0 (no status stream on USB) | HALLINV 1/0 (Hall high = magnet)");
     return;
   }
   reply("ERR unknown");
@@ -1729,17 +1770,17 @@ void sendStatus() {
   char buf[140];
   snprintf(buf, sizeof(buf), "ST %.4f %.4f %.4f %.4f %d %d %.2f %.2f %u %u",
            qw, qx, qy, qz, fsr[0], fsr[1], lengthMm(), targetMm, state, flags);
-  reply(buf);
+  streamLine(buf);
 }
 
 void sendExtra() {
   char buf[96];
   snprintf(buf, sizeof(buf), "EX %ld %.0f %d %d %d", counts(), pwmNow, fsr[0], fsr[1], fsr[2]);
-  reply(buf);
+  streamLine(buf);
   snprintf(buf, sizeof(buf), "GS %s %.0f %d %.2f %.1f %d %.2f",
            state == ST_FAULT ? "FAULT" : (manualHoming ? "MANUAL" : STEP_NAME[step]),
            hallMv(), zeroed ? 1 : 0, gcfg.trigLen, countsPerMm, gcfg.hallMode ? 1 : 0, gcfg.backlashMm);
-  reply(buf);
+  streamLine(buf);
 }
 
 // ---------------------------------------------------------------- Force pads
