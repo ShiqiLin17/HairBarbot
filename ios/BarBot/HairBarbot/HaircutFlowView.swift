@@ -281,6 +281,9 @@ struct ReadyScreen: View {
                     CutterCard()
 
                     if cutter.isConnected, let s = cutter.status {
+                        if s.isStopped {
+                            faultCard(s)
+                        }
                         setupCard(s)
                     }
 
@@ -300,11 +303,17 @@ struct ReadyScreen: View {
                 }
                 .padding(16)
             }
-            Button(working ? "Starting…" : "Start Haircut") {
-                Task { await startCut() }
+            VStack(spacing: 10) {
+                Button(working ? "Starting…" : "Start Haircut") {
+                    Task { await startCut() }
+                }
+                .buttonStyle(.brandPrimary)
+                .disabled(!(cutter.status?.canStart ?? false) || working)
+                // Homing moves the guard, so STOP is on screen whenever the cutter is connected.
+                if cutter.isConnected {
+                    StopButton { Task { await cutter.stop() } }
+                }
             }
-            .buttonStyle(.brandPrimary)
-            .disabled(!(cutter.status?.canStart ?? false) || working)
             .padding(16)
         }
         .brandBackground()
@@ -340,6 +349,27 @@ struct ReadyScreen: View {
                 }
             }
         }
+        .brandCard(padding: 20)
+    }
+
+    /// Shown when the cutter stopped itself (a fault) or STOP was pressed.
+    private func faultCard(_ s: ControllerStatus) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("The cutter stopped", systemImage: "exclamationmark.octagon")
+                .font(.headline)
+                .foregroundStyle(Color.brand.stop)
+            Text(s.fault.map { "Reason: \($0)" } ?? s.message)
+                .font(.subheadline)
+                .foregroundStyle(Color.brand.ink)
+            Text("Fix the cause first (for a Hall fault: check the sensor's wires and that the magnet passes 1–3 mm from it), then clear the fault and home again.")
+                .font(.subheadline)
+                .foregroundStyle(Color.brand.muted)
+            Button("Clear fault") { run { try await cutter.reset() } }
+                .font(.headline)
+                .foregroundStyle(Color.brand.primary)
+                .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .brandCard(padding: 20)
     }
 
@@ -469,18 +499,7 @@ struct CuttingScreen: View {
                     }
                 }
                 .buttonStyle(.brandSecondary)
-                // Always visible while the clipper can run (style guide): full width, stop color, bold STOP.
-                Button {
-                    Task { await cutter.stop() }
-                } label: {
-                    Text("STOP")
-                        .font(.title3.weight(.heavy))
-                        .frame(maxWidth: .infinity, minHeight: BrandMetrics.stopButtonMinHeight)
-                        .foregroundStyle(Color.brand.onStop)
-                        .background(Color.brand.stop, in: RoundedRectangle(cornerRadius: BrandMetrics.buttonRadius))
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint("Stops the blade and the guard right away.")
+                StopButton { Task { await cutter.stop() } }
             }
         }
         .padding(16)
@@ -536,5 +555,24 @@ final class PracticeCutter {
     func stop() {
         task?.cancel()
         task = nil
+    }
+}
+
+// MARK: - STOP
+
+/// The STOP button (style guide): full width, stop color, bold STOP, always reachable while anything can move.
+struct StopButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("STOP")
+                .font(.title3.weight(.heavy))
+                .frame(maxWidth: .infinity, minHeight: BrandMetrics.stopButtonMinHeight)
+                .foregroundStyle(Color.brand.onStop)
+                .background(Color.brand.stop, in: RoundedRectangle(cornerRadius: BrandMetrics.buttonRadius))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Stops the blade and the guard right away.")
     }
 }

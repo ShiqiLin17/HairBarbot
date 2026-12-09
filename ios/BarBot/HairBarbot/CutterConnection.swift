@@ -54,6 +54,8 @@ struct ControllerStatus: Decodable {
     var calibration: Calibration?
 
     var isCutting: Bool { state == "CUTTING" }
+    /// Stopped or faulted: needs Clear fault before anything else.
+    var isStopped: Bool { state == "STOPPED" || state == "FAULT" }
     var canStart: Bool { state == "READY" || state == "DONE" }
 }
 
@@ -174,6 +176,9 @@ final class CutterConnection {
     }
 
     func finish() async throws { _ = try await request("POST", "api/finish") }
+
+    /// Clears a stop or fault (the controller then asks to home again if it needs to).
+    func reset() async throws { _ = try await request("POST", "api/reset") }
 
     /// Keeps `status` fresh (about 4 times a second) while a screen needs it.
     func startPolling() {
