@@ -94,7 +94,14 @@ final class CutterTrackState {
     var guardDistance: Float?
     /// Force sensors (raw) from the cutter, if connected.
     var forceMax: Int?
+    /// All three pads, raw (CutterGeometry.forcePads order), if connected.
+    var forceRaw: [Int]?
+    /// Some pad is pressed.
     var contact = false
+    /// Each pad pressed (CutterGeometry.forcePads order).
+    var padsPressed: [Bool] = [false, false, false]
+    /// The latest contact update: each pressed pad's distance to the head BEFORE it (mm, + = outside).
+    var contactInnovation: ContactInnovation?
 
     var thermal: ProcessInfo.ThermalState = .nominal
 
@@ -132,15 +139,57 @@ nonisolated final class HeadDistance: @unchecked Sendable {
             regions[i] == 0 || !distances[i].isFinite ? nil : distances[i]   // 0 = SCHeadRegionNone
         }
     }
+
+    /// For each point: the nearest head surface point, the outward normal there, and the signed
+    /// distance (head space). The normal is the slope of the signed distance, by finite differences
+    /// (2 mm steps). Nil where the head is out of reach or the slope is unclear (an edge or a gap).
+    func planes(_ points: [SIMD3<Float>]) -> [(point: SIMD3<Float>, normal: SIMD3<Float>, distance: Float)?] {
+        let h: Float = 0.002
+        var all = [SIMD3<Float>]()
+        all.reserveCapacity(points.count * 7)
+        for p in points {
+            all.append(p)
+            for axis in 0..<3 {
+                var step = SIMD3<Float>.zero
+                step[axis] = h
+                all.append(p + step)
+                all.append(p - step)
+            }
+        }
+        let d = distances(all)
+        return points.indices.map { i in
+            let base = i * 7
+            guard let d0 = d[base] else { return nil }
+            var slope = SIMD3<Float>.zero
+            for axis in 0..<3 {
+                guard let plus = d[base + 1 + 2 * axis], let minus = d[base + 2 + 2 * axis] else { return nil }
+                slope[axis] = (plus - minus) / (2 * h)
+            }
+            let length = simd_length(slope)
+            guard length > 0.5, length < 1.5 else { return nil }   // a distance's slope is 1
+            let n = slope / length
+            return (points[i] - d0 * n, n, d0)
+        }
+    }
 }
 
 /// Records 10 seconds of cutter tracking, appends it to TrackLogs/cutter-log-v2.csv (one row per
-/// tag picture: raw tag pose, fused pose) and TrackLogs/cutter-imu.csv (every IMU sample), and sums
+/// tag picture: raw tag pose, fused pose) TrackLogs/cutter-imu-v2.csv (every IMU sample, with the force pads) and
+/// TrackLogs/cutter-contact.csv (every pressed pad sent to the filter), and sums
 /// it up. The two files share the run id, so a session can be replayed through CutterFusion.
 final class CutterRecorder {
     struct IMURow {
         var line: CutterIMULine
         var time: Double            // mapped phone time (the filter's)
+        var pressed: [Bool]?        // force pads pressed after this sample (ForceContact)
+    }
+
+    /// One pressed pad in a contact update (for replay and the touch test).
+    struct ContactRow {
+        var time: Double
+        var pad: ContactPad
+        var distanceMm: Double      // before the update (+ = outside the head)
+        var accepted: Bool
     }
 
     struct Row {
@@ -171,6 +220,7 @@ final class CutterRecorder {
     let duration: TimeInterval = 10
     private(set) var rows: [Row] = []
     private(set) var imuRows: [IMURow] = []
+    private(set) var contactRows: [ContactRow] = []
     /// Tag re-acquisitions after a gap (innovation = coasting error).
     private(set) var reacquires: [TagInnovation] = []
     private var start: TimeInterval?
@@ -188,9 +238,20 @@ final class CutterRecorder {
 
     func addReacquire(_ r: TagInnovation) { if start != nil { reacquires.append(r) } }
 
+    func addContact(_ measurement: ContactMeasurement, innovation: ContactInnovation) {
+        guard start != nil else { return }
+        for pad in measurement.pads {
+            guard let mm = innovation.distancesMm.first(where: { $0.id == pad.id })?.mm else { continue }
+            contactRows.append(ContactRow(time: measurement.time, pad: pad, distanceMm: mm,
+                                          accepted: innovation.accepted))
+        }
+    }
+
     static var folder: URL { URL.documentsDirectory.appending(path: "TrackLogs", directoryHint: .isDirectory) }
     static var logURL: URL { folder.appending(path: "cutter-log-v2.csv") }
-    static var imuURL: URL { folder.appending(path: "cutter-imu.csv") }
+    /// v2: force pads added (f1 f2 f3 raw, pressed as 3 bits: 1 = forcePads[0], 2 = [1], 4 = [2]).
+    static var imuURL: URL { folder.appending(path: "cutter-imu-v2.csv") }
+    static var contactURL: URL { folder.appending(path: "cutter-contact.csv") }
 
     private static func append(_ text: String, to url: URL) {
         if let handle = try? FileHandle(forWritingTo: url) {
@@ -246,15 +307,36 @@ final class CutterRecorder {
         if !imuRows.isEmpty {
             var imuText = ""
             if !FileManager.default.fileExists(atPath: Self.imuURL.path) {
-                imuText += "run,phone_t,arrival_t,board_us,qw,qx,qy,qz,ax,ay,az,lx,ly,lz,gx,gy,gz,cal\n"
+                imuText += "run,phone_t,arrival_t,board_us,qw,qx,qy,qz,ax,ay,az,lx,ly,lz,gx,gy,gz,cal,f1,f2,f3,pressed\n"
             }
             for row in imuRows {
                 let l = row.line
                 let ints = (l.q + l.acceleration + l.linear + l.gyro).map(String.init)
+                let force = l.force?.map(String.init) ?? ["", "", ""]
+                let mask = row.pressed.map { p in String(p.enumerated().reduce(0) { $0 | ($1.element ? 1 << $1.offset : 0) }) } ?? ""
                 imuText += ([run, String(format: "%.4f", row.time), String(format: "%.4f", l.arrival), "\(l.boardMicros)"]
-                            + ints + ["\(l.calibration)"]).joined(separator: ",") + "\n"
+                            + ints + ["\(l.calibration)"] + force + [mask]).joined(separator: ",") + "\n"
             }
             Self.append(imuText, to: Self.imuURL)
+        }
+
+        // Every pressed pad in a contact update: the plane it was pulled onto (camera frame C) and
+        // its distance before the update. FusionReplay --contacts reads this.
+        if !contactRows.isEmpty {
+            var contactText = ""
+            if !FileManager.default.fileExists(atPath: Self.contactURL.path) {
+                contactText += "run,phone_t,pad,bx_mm,by_mm,bz_mm,sx_mm,sy_mm,sz_mm,nx,ny,nz,dist_mm,accepted\n"
+            }
+            for row in contactRows {
+                let p = row.pad
+                let mm = [p.padInBody.x, p.padInBody.y, p.padInBody.z, p.surfacePoint.x, p.surfacePoint.y, p.surfacePoint.z]
+                    .map { String(format: "%.3f", $0 * 1000) }
+                let n = [p.normal.x, p.normal.y, p.normal.z].map { String(format: "%.5f", $0) }
+                contactText += ([run, String(format: "%.4f", row.time), "\(p.id)"] + mm + n
+                                + [String(format: "%.3f", row.distanceMm), row.accepted ? "1" : "0"])
+                    .joined(separator: ",") + "\n"
+            }
+            Self.append(contactText, to: Self.contactURL)
         }
         return summary()
     }
@@ -308,6 +390,19 @@ final class CutterRecorder {
                                     all[all.count / 2]))
             }
         }
+        // Force-pad contact: each pressed pad's distance to the head BEFORE the contact update, i.e.
+        // what tags + IMU alone said (honest even with the contact update on)
+        if !contactRows.isEmpty {
+            for pad in CutterGeometry.forcePads {
+                let d = contactRows.filter { $0.pad.id == pad.index }.map(\.distanceMm).sorted()
+                guard !d.isEmpty else { continue }
+                let mean = d.reduce(0, +) / Double(d.count)
+                lines.append(String(format: "Pad %@ pressed (%d updates): distance before update median %+.1f mm, mean %+.1f mm (%.1f … %.1f).",
+                                    pad.name, d.count, d[d.count / 2], mean, d.first!, d.last!))
+            }
+            let rejected = contactRows.filter { !$0.accepted }.count
+            if rejected > 0 { lines.append("Contact rows rejected (too far, or contact off): \(rejected).") }
+        }
         // IMU fusion
         let fusedPoses = rows.compactMap { $0.fusedInHead ?? $0.fused }
         if fusedPoses.count >= 5, !imuRows.isEmpty {
@@ -328,7 +423,7 @@ final class CutterRecorder {
                                 reacquires.count, gaps[gaps.count / 2], mm[mm.count / 2], deg[deg.count / 2],
                                 mm.last!, deg.last!))
         }
-        lines.append("Saved to TrackLogs/cutter-log-v2.csv" + (imuRows.isEmpty ? "." : " and cutter-imu.csv."))
+        lines.append("Saved to TrackLogs/cutter-log-v2.csv" + (imuRows.isEmpty ? "." : ", cutter-imu-v2.csv" + (contactRows.isEmpty ? "." : " and cutter-contact.csv.")))
         return lines.joined(separator: "\n")
     }
 }

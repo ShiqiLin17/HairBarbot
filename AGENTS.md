@@ -24,7 +24,7 @@ Start with [README.md](README.md) for how the hardware, PC controller and iPhone
 - **`firmware/guard_test_maker_esp32/`** is the earlier breadboard bench test.
 - Pins: motor Motor1 IO13 / IO27 (`MOTOR_REVERSED = false` in hairbarbot_guard); encoder C1 IO26, C2 IO25; Hall sensor
   OUT on IO35 from 3.3 V (magnet on the guard, sensor on a fixed part, 1–3 mm apart at the shortest length); force
-  pads IO36 (top) / IO39 (bottom); BNO055 SDA IO21, SCL IO22, RST IO33, INT IO14 (wired, unused), ADR/PS0/PS1 to GND
+  pads (seen from the front) IO36 bottom left of center, IO34 bottom right of center, IO39 top center; BNO055 SDA IO21, SCL IO22, RST IO33, INT IO14 (wired, unused), ADR/PS0/PS1 to GND
   (I2C 0x28), Vin 3.3 V; onboard LED IO16. Motor power: 6 V adapter on the DC jack (6–16 V).
 - CAD and print files of the final D2.2 build: [`cad/d22_final/`](cad/d22_final/README.md).
 - **Not in the schematic yet:** trigger, E-stop, clipper relay (firmware pins are -1; the LED shows "OK to cut").

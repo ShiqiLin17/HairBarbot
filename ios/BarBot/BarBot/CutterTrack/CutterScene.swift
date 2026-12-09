@@ -54,6 +54,10 @@ final class CutterScene {
     private static let guardCenter: SIMD3<Float> = CutterGeometry.guardPoints.reduce(.zero, +)
         / Float(CutterGeometry.guardPoints.count)
 
+    /// The force-pad dots (CutterGeometry.forcePads order): cyan, orange while pressed.
+    private var padDots: [SCNNode] = []
+    private static let padPressed = UIColor.orange
+
     private static let tagSeen = UIColor(red: 0.2, green: 0.8, blue: 0.3, alpha: 1)
     private static let tagUnseen = UIColor(white: 0.08, alpha: 1)
 
@@ -168,13 +172,14 @@ final class CutterScene {
         setTagRotations([:], swapSides: false)
 
         // Guard contact points
-        for p in CutterGeometry.guardPoints {
+        for (i, p) in CutterGeometry.guardPoints.enumerated() {
             let dot = SCNNode(geometry: SCNSphere(radius: 0.003))
             dot.geometry?.firstMaterial?.diffuse.contents = UIColor.cyan
             dot.geometry?.firstMaterial?.lightingModel = .constant
             dot.geometry?.firstMaterial?.isDoubleSided = true
             dot.simdPosition = p
             guardNode.addChildNode(dot)
+            if i < CutterGeometry.forcePads.count { padDots.append(dot) }
         }
 
         // Cutter axes: X, Y, Z = magenta, yellow, blue
@@ -257,6 +262,14 @@ final class CutterScene {
 
     /// `sigma` = guard position uncertainty (m, nil without fusion); the cutter fades as it nears
     /// `hideSigma`. `raw` = the newest raw tag pose (drawn faintly if `showRaw`).
+    /// Colors the force-pad dots: pressed[i] for CutterGeometry.forcePads[i].
+    func setPressedPads(_ pressed: [Bool]) {
+        for (i, dot) in padDots.enumerated() {
+            let on = i < pressed.count && pressed[i]
+            dot.geometry?.firstMaterial?.diffuse.contents = on ? Self.padPressed : UIColor.cyan
+        }
+    }
+
     func update(head: simd_float4x4?, cutter: simd_float4x4?, source: CutterSource, seen: Set<Int>,
                 sigma: Double?, hideSigma: Double, raw: simd_float4x4?, time: TimeInterval) {
         if let head {

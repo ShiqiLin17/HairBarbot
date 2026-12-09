@@ -13,6 +13,10 @@
 //  - Still (low turn rate and acceleration for 0.1 s): velocity = 0 (zero-velocity update).
 //  - Each tag pose: position + orientation update. The IMU sits off the cutter origin (lever arm).
 //  - Orientation is always A·Q·Bm: smooth at 100 Hz, anchored by tags.
+//  - Force pads pressed (ContactMeasurement): each pressed pad lies on the head's surface, given
+//    as a plane (nearest surface point + outward normal, camera frame). One number per pad: its
+//    distance along the normal = 0. One pad fixes the distance to the head; three pads also fix the
+//    tilt against the head. Turning around the normal is left to the IMU and tags.
 //
 //  Tag poses arrive later than the IMU samples around them (detection takes 10–30 ms), and IMU
 //  samples arrive late too (Bluetooth). Every input is kept for `window` seconds with the state after
@@ -79,6 +83,45 @@ public struct TagMeasurement: Sendable {
     }
 }
 
+/// One pressed force pad: the pad's point on the cutter and the head surface under it.
+public struct ContactPad: Sendable {
+    /// Which pad (the session's numbering, for logs).
+    public var id: Int
+    /// The pad's contact point in the cutter body frame (m), with the guard at its current length.
+    public var padInBody: Vec3
+    /// Nearest point of the head surface to the pad, camera frame C (m).
+    public var surfacePoint: Vec3
+    /// The head surface's outward unit normal there, camera frame C.
+    public var normal: Vec3
+
+    public init(id: Int, padInBody: Vec3, surfacePoint: Vec3, normal: Vec3) {
+        self.id = id
+        self.padInBody = padInBody
+        self.surfacePoint = surfacePoint
+        self.normal = simd_normalize(normal)
+    }
+}
+
+/// The force pads that were pressed at one moment (only pressed pads are listed).
+public struct ContactMeasurement: Sendable {
+    public var time: Double
+    public var pads: [ContactPad]
+
+    public init(time: Double, pads: [ContactPad]) {
+        self.time = time
+        self.pads = pads
+    }
+}
+
+/// How far each pressed pad was from the head surface BEFORE the contact update (+ = outside):
+/// the tags + IMU error at that moment, the honest number for the touch test.
+public struct ContactInnovation: Sendable {
+    public var time: Double
+    /// (pad id, signed distance in mm) for each pressed pad.
+    public var distancesMm: [(id: Int, mm: Double)]
+    public var accepted: Bool
+}
+
 /// Tunable numbers. Defaults are first guesses; tune them with recorded sessions (FusionReplay).
 public struct FusionConfig: Sendable {
     /// IMU position in the cutter body frame (m). CAD: the IMU board at about (−37.5, 91.2, 51.3) mm.
@@ -113,6 +156,21 @@ public struct FusionConfig: Sendable {
     public var stillAccel = 0.25                   // m/s²
     public var stillTime = 0.1                     // s
     public var zuptSigma = 0.005                   // m/s
+
+    // Force-pad contact
+    /// Use pressed force pads at all (off: contacts are only logged, for A/B tests).
+    public var useContact = true
+    /// How far a pressed pad may really be from the model surface (m): hair, head-model fit error,
+    /// head pose error. Smaller = the cutter snaps onto the head model harder.
+    public var contactSigma = 0.004
+    /// Distance from the pad to the head surface while pressed (m). 0: the pads press the scalp
+    /// through the hair. Raise it if logs show a steady offset.
+    public var contactTarget = 0.0
+    /// A pad farther than this from the surface (either way) is ignored: the head or the cutter
+    /// estimate is off, not something contact should fix.
+    public var contactMaxDistance = 0.02
+    /// Mahalanobis distance² above which a whole contact update is rejected.
+    public var contactGate = 25.0
 
     /// An IMU gap longer than this is not integrated (the link dropped); uncertainty grows instead.
     public var maxIntegrateGap = 0.1
@@ -157,6 +215,8 @@ public final class CutterFusionFilter {
     public private(set) var restarts = 0
     /// Innovation of the first tag pose after a gap of ≥ 0.25 s: the coasting error.
     public private(set) var lastReacquire: TagInnovation?
+    /// The latest contact (force pads) update, with each pad's distance before it.
+    public private(set) var lastContactInnovation: ContactInnovation?
 
     private struct Core {
         var p: Vec3
@@ -178,10 +238,12 @@ public final class CutterFusionFilter {
     private enum Event {
         case imu(IMUSample)
         case tag(TagMeasurement)
+        case contact(ContactMeasurement)
         var time: Double {
             switch self {
             case .imu(let s): s.time
             case .tag(let t): t.time
+            case .contact(let c): c.time
             }
         }
     }
@@ -200,12 +262,18 @@ public final class CutterFusionFilter {
         events.removeAll()
         states.removeAll()
         lastInnovation = nil
+        lastContactInnovation = nil
     }
 
     // MARK: Inputs
 
     public func addIMU(_ sample: IMUSample) { insert(.imu(sample)) }
     public func addTag(_ tag: TagMeasurement) { insert(.tag(tag)) }
+    /// Pressed force pads (skip the call when none is pressed). Ignored before the first tag pose.
+    public func addContact(_ contact: ContactMeasurement) {
+        guard !contact.pads.isEmpty else { return }
+        insert(.contact(contact))
+    }
 
     private func insert(_ event: Event) {
         let t = event.time
@@ -320,6 +388,12 @@ public final class CutterFusionFilter {
             } else {
                 state.core = start(tag: tag, imu: imu)
             }
+        case .contact(let contact):
+            guard let imu = state.lastIMU, contact.time - imu.time < config.imuTimeout,
+                  var core = state.core else { return }
+            coast(&core, to: contact.time, imu: imu)
+            update(&core, contact: contact, imu: imu)
+            state.core = core
         }
     }
 
@@ -447,6 +521,37 @@ public final class CutterFusionFilter {
                 restarts += 1
             }
         }
+    }
+
+    /// Pressed pads lie on the head surface. Per pad: x = p + R·(pad − imuInBody) is the pad in C,
+    /// its distance to the surface plane is nᵀ(x − q); measured value: `contactTarget`.
+    /// With R_true = Exp(δθ)·R: δx = δp − skew(R·d)·δθ, so H = nᵀ·[I, 0, −skew(R·d), 0].
+    private func update(_ core: inout Core, contact: ContactMeasurement, imu: IMUSample) {
+        let r = bodyRotation(core.a, imu, at: contact.time)
+        var rows: [(h: [Double], residual: Double)] = []
+        var distances: [(id: Int, mm: Double)] = []
+        for pad in contact.pads {
+            let d = r * (pad.padInBody - config.imuInBody)
+            let x = core.p + d
+            let n = pad.normal
+            let distance = simd_dot(n, x - pad.surfacePoint)
+            distances.append((pad.id, distance * 1000))
+            guard abs(distance - config.contactTarget) <= config.contactMaxDistance else { continue }
+            let rot = -1 * (skew(d).transpose * n)          // (−nᵀ·skew(d))ᵀ
+            rows.append(([n.x, n.y, n.z, 0, 0, 0, rot.x, rot.y, rot.z, 0, 0, 0], config.contactTarget - distance))
+        }
+        var accepted = false
+        if config.useContact, !rows.isEmpty {
+            var h = Mat(rows.count, 12)
+            var noise = Mat(rows.count, rows.count)
+            for (i, row) in rows.enumerated() {
+                for j in 0..<12 { h[i, j] = row.h[j] }
+                noise[i, i] = config.contactSigma * config.contactSigma
+            }
+            accepted = kalmanUpdate(&core, h: h, residual: rows.map(\.residual), noise: noise,
+                                    gate: config.contactGate)
+        }
+        lastContactInnovation = ContactInnovation(time: contact.time, distancesMm: distances, accepted: accepted)
     }
 
     private func r3(_ m: Mat3) -> Mat {

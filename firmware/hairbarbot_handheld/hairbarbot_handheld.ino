@@ -104,7 +104,7 @@
   Board -> PC/phone
     ST qw qx qy qz fsrA fsrB guard target state flags     (50 Hz; same layout as the PC app expects)
        qw..qz = orientation quaternion (BNO055, IMUPLUS: heading is relative and drifts slowly)
-       fsrA fsrB = force pads FSR1 / FSR2, raw ADC 0..4095 (higher = pressed harder)
+       fsrA fsrB = force pads FSR1 (IO36, bottom left) / FSR2 (IO39, top), raw ADC 0..4095 (higher = harder)
        guard  = guard length now, mm          target = where it's going, mm
        state  : 0 NOT_HOMED, 1 BUSY (homing, zeroing, moving, manual homing), 2 READY, 4 FAULT
        flags  : 1 homed, 8 E-stop OK, 16 guard drive OK (no FAULT), 32 IMU OK, 64 trigger held,
@@ -116,8 +116,8 @@
        step = IDLE HOMING ZERO_IN ZERO_OUT MOVING SCAN_HOME SCAN_OUT TEST BACKOFF HH_CLEAR HH_IN
               MANUAL (manual homing) FAULT
     EX counts pwm fsr1 fsr2 fsr3                         (10 Hz)
-       counts = motor encoder count, pwm = motor power % now, fsr = raw 0..4095
-    IM t_us qw qx qy qz ax ay az lx ly lz gx gy gz cal   (~100 Hz, one per new sensor sample;
+       counts = motor encoder count, pwm = motor power % now, fsr = raw 0..4095 (order: see IM)
+    IM t_us qw qx qy qz ax ay az lx ly lz gx gy gz cal f1 f2 f3   (~100 Hz, one per new sensor sample;
                                                            Bluetooth, and USB only after IMU 1)
        t_us     = board time of the reading, microseconds since power-up (64-bit, never wraps)
        qw..qz   = orientation quaternion, raw: 16384 = 1.0
@@ -125,6 +125,8 @@
        lx..lz   = linear acceleration = gravity removed by the sensor, cm/s^2
        gx..gz   = turn rate, raw: 16 = 1 deg/s
        cal      = calibration status byte: bits 7-6 system, 5-4 gyro, 3-2 accel, 1-0 mag (3 = done)
+       f1 f2 f3 = force pads now, raw 0..4095, smoothed over ~10 ms. Seen from the front: f1 IO36 bottom
+                  left of center, f2 IO39 top center, f3 IO34 bottom right of center
        Over Bluetooth two IM lines usually share one notification (sent at least every 15 ms).
     HE counts mm level pwm      (HALLLOG 1: the moment the Hall output switches; level 1 = no magnet)
     HR ms counts mm hall_mV level  (HALLLOG 1: 50 Hz raw trace)
@@ -174,6 +176,8 @@ const uint8_t PIN_IMU_SDA = 21, PIN_IMU_SCL = 22;   // BNO055, I2C address 0x28
 const uint8_t PIN_IMU_RST = 33;
 const uint8_t PIN_IMU_INT = 14;               // BNO055 INT: motion events only (no data-ready), unused
 const uint8_t PIN_HALL = 35;                  // A1104 Hall switch, 10k pull-up to 3.3 V (input-only ADC1 pin)
+// Force pads on the guard face, seen from the front: 36 bottom edge left of center, 39 top edge center,
+// 34 bottom edge right of center. This order is the order of every force list sent (EX, IM, STATUS).
 const uint8_t PIN_FSR[3] = {36, 39, 34};      // force sensors TOUCH1..3 (analog)
 
 // ---------------------------------------------------------------- Tunables
@@ -258,6 +262,7 @@ unsigned long windowStartMs = 0;       // motion guard window (see controlMotor)
 long windowCounts = 0;
 int windowSign = 0;                    // sign of the motor power during this window
 float qw = 1, qx = 0, qy = 0, qz = 0;
+int fsr[3];                             // force pads, raw 0..4095, lightly smoothed, see Force pads below
 const size_t CMD_LEN = 64;
 char rxBuf[CMD_LEN];
 uint8_t rxLen = 0;
@@ -1144,7 +1149,7 @@ void imuTask(void*) {
 }
 
 // ---------------------------------------------------------------- IMU samples out (loop task)
-char imBatch[256];                    // IM lines waiting to go to the phone together
+char imBatch[320];                    // IM lines waiting to go to the phone together
 int imBatchLen = 0, imBatchCount = 0;
 unsigned long imBatchStartMs = 0;
 const int IM_BATCH = 2;               // lines per notification
@@ -1164,10 +1169,10 @@ void pollImu() {
   while (xQueueReceive(imuQueue, &s, 0) == pdTRUE) {
     qw = s.q[0] / 16384.0f; qx = s.q[1] / 16384.0f; qy = s.q[2] / 16384.0f; qz = s.q[3] / 16384.0f;
     lastImuMs = millis();
-    char line[128];
-    int n = snprintf(line, sizeof(line), "IM %lld %d %d %d %d %d %d %d %d %d %d %d %d %d %u\n",
+    char line[160];
+    int n = snprintf(line, sizeof(line), "IM %lld %d %d %d %d %d %d %d %d %d %d %d %d %d %u %d %d %d\n",
                      (long long)s.tUs, s.q[0], s.q[1], s.q[2], s.q[3], s.acc[0], s.acc[1], s.acc[2],
-                     s.lia[0], s.lia[1], s.lia[2], s.gyr[0], s.gyr[1], s.gyr[2], s.cal);
+                     s.lia[0], s.lia[1], s.lia[2], s.gyr[0], s.gyr[1], s.gyr[2], s.cal, fsr[0], fsr[1], fsr[2]);
     if (n <= 0 || n >= (int)sizeof(line)) continue;
     if (imuToUsb && Serial.availableForWrite() > n) Serial.write((const uint8_t*)line, n);   // never wait
     if (!bleConnected) continue;
@@ -1604,19 +1609,31 @@ void sendStatus() {
                  | (pwmNow != 0 ? 512 : 0) | (zeroed ? 1024 : 0);
   char buf[140];
   snprintf(buf, sizeof(buf), "ST %.4f %.4f %.4f %.4f %d %d %.2f %.2f %u %u",
-           qw, qx, qy, qz, analogRead(PIN_FSR[0]), analogRead(PIN_FSR[1]), lengthMm(), targetMm, state, flags);
+           qw, qx, qy, qz, fsr[0], fsr[1], lengthMm(), targetMm, state, flags);
   reply(buf);
 }
 
 void sendExtra() {
   char buf[96];
-  snprintf(buf, sizeof(buf), "EX %ld %.0f %d %d %d", counts(), pwmNow,
-           analogRead(PIN_FSR[0]), analogRead(PIN_FSR[1]), analogRead(PIN_FSR[2]));
+  snprintf(buf, sizeof(buf), "EX %ld %.0f %d %d %d", counts(), pwmNow, fsr[0], fsr[1], fsr[2]);
   reply(buf);
   snprintf(buf, sizeof(buf), "GS %s %.0f %d %.2f %.1f %d %.2f",
            state == ST_FAULT ? "FAULT" : (manualHoming ? "MANUAL" : STEP_NAME[step]),
            hallMv(), zeroed ? 1 : 0, gcfg.trigLen, countsPerMm, gcfg.hallMode ? 1 : 0, gcfg.backlashMm);
   reply(buf);
+}
+
+// ---------------------------------------------------------------- Force pads
+// One pad read every 1 ms (round robin, so each pad every 3 ms), smoothed as (3 old + 1 new) / 4.
+unsigned long lastForceUs = 0;
+uint8_t forceNext = 0;
+void pollForce() {
+  unsigned long now = micros();
+  if (now - lastForceUs < 1000) return;
+  lastForceUs = now;
+  int i = forceNext;
+  forceNext = (forceNext + 1) % 3;
+  fsr[i] = (3 * fsr[i] + analogRead(PIN_FSR[i])) / 4;
 }
 
 // ---------------------------------------------------------------- Setup / loop
@@ -1665,6 +1682,7 @@ void loop() {
   pollBluetooth();
   pollImu();
   pollHall();
+  pollForce();
   unsigned long now = millis();
   if (now - lastControlMs >= CONTROL_MS) { lastControlMs = now; controlMotor(); }
   if (now - lastStatusMs >= STATUS_MS) { lastStatusMs = now; sendStatus(); }
