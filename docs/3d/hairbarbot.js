@@ -97,7 +97,7 @@ loader.load("hairbarbot.glb", (gltf) => {
       m.material = new THREE.MeshStandardMaterial({
         color: yellow ? new THREE.Color().setRGB(0.886, 0.533, 0.075, THREE.LinearSRGBColorSpace) : printed ? PRINTED : 0x1e1f23,
         roughness: yellow ? 0.5 : printed ? 0.72 : 0.42, metalness: yellow || printed ? 0 : 0.25,
-        side: THREE.DoubleSide, transparent: true, emissive: 0x2563eb, emissiveIntensity: 0,
+        side: THREE.DoubleSide, transparent: true, emissive: 0x1f3a6e, emissiveIntensity: 0,
       });
       m.castShadow = m.receiveShadow = true;
       meshes.push(m);
@@ -132,7 +132,7 @@ function addTag(p, id, normal, texLoader) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.magFilter = THREE.NearestFilter;
   tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, transparent: true, emissive: 0x2563eb, emissiveIntensity: 0 });
+  const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, transparent: true, emissive: 0x1f3a6e, emissiveIntensity: 0 });
   const plane = new THREE.Mesh(new THREE.PlaneGeometry(48 * MM, 48 * MM), mat);
   plane.position.copy(pos);
   plane.up.set(0, 0, 1);
