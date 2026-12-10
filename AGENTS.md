@@ -20,7 +20,7 @@ Start with [README.md](README.md) for how the hardware, PC controller and iPhone
   burned by a bad power dongle.) Schematic "BarBot Cutter Electronics" Rev 8.
 - **[`firmware/hairbarbot_handheld/`](firmware/hairbarbot_handheld/hairbarbot_handheld.ino)** is the main cutter
   firmware (the apps' serial and Bluetooth protocol, `pc/serial_link.py`), set up for Rev 8.
-  Build: `arduino-cli compile --fqbn esp32:esp32:esp32wrover .`. Its motor powers were tuned at 6 V;
+  Build: `arduino-cli compile --fqbn esp32:esp32:esp32 .`, upload with `:UploadSpeed=115200`. Its motor powers were tuned at 6 V;
   `MOTOR_SCALE` (6 / 12.6) keeps them the same on the 12 V supply, and `MAX_DUTY` 242 caps the motor at 12 V.
 - **[`firmware/hairbarbot_guard/`](firmware/hairbarbot_guard/README.md)** (Carlos, PlatformIO) is where the guard
   control was developed and tested (Hall zeroing, 4x encoder counting, about 1178 counts/mm, Python tools). Its pins

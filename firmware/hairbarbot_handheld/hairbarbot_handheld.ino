@@ -68,10 +68,10 @@
 
   Libraries (Arduino Library Manager): NimBLE-Arduino (2.x), ESP32Encoder. The BNO055 is driven
   directly through its registers (Wire), so no IMU library is needed.
-  Board: "ESP32 Wrover Module" (plain "ESP32 Dev Module" works too; the PSRAM isn't used).
-  Build + flash from the terminal (if the upload fails partway, add :UploadSpeed=115200 to the fqbn):
-    arduino-cli compile --fqbn esp32:esp32:esp32wrover .
-    arduino-cli upload  --fqbn esp32:esp32:esp32wrover -p <port> .
+  Board: "ESP32 Dev Module" (not "Wrover Module": its PSRAM setting printed a PSRAM error on this board,
+  and the firmware doesn't use PSRAM). Upload at 115200 (921600 fails partway on this board's USB chip):
+    arduino-cli compile --fqbn esp32:esp32:esp32 .
+    arduino-cli upload  --fqbn esp32:esp32:esp32:UploadSpeed=115200 -p <port> .
   POWER (Rev 8): ONE 12 V adapter (about 12.6 V unloaded) into a screw-terminal barrel adapter, with two leads:
   one to the Freenove breakout's DC jack (it makes the 5V0 rail for the Hall sensor and the 3V3 rail, 0.5 A
   max) and one straight to the TB6612's VM, so motor current never flows through the ESP32 board.
