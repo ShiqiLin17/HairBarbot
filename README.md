@@ -20,7 +20,7 @@ sitting flat on the head, in the right place, with the guard at the right length
 **[Open the interactive 3D viewer →](https://raw.githack.com/ShiqiLin17/HairBarbot/main/docs/3d/index.html)**
 It plays the assembly, then you can orbit, zoom and pan from any angle; click a part to select, isolate or hide it,
 explode the model, cut a section through it, and slide the guard through its length range.
-All 22 parts come from the team's v12 Onshape assembly (Dec 10), with the yellow guard, the front retainer plate and the four
+All 22 parts come from the team's v12 Onshape assembly (Dec 10), with the navy guard, the front retainer plate and the four
 telescoping duct frames; the guard slider runs the full travel, from 1/2" to about 56 mm.
 
 For a quick look without leaving GitHub, open

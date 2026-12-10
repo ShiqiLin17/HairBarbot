@@ -7,6 +7,7 @@ import { RoomEnvironment } from "./vendor/RoomEnvironment.js";
 
 const MM = 0.001; // the model is in metres, Z up, scalp side toward -Y
 const PRINTED = 0x2b2d31; // the team's printed parts are black
+const NAVY = 0x1f2f5c;    // the guard is printed in navy blue
 
 // [node name, label, group, insertion offset in mm (the direction it goes on from), assembly order, printed?]
 const PARTS = [
@@ -92,12 +93,12 @@ loader.load("hairbarbot.glb", (gltf) => {
       if (!m.isMesh) return;
       const src = m.material;
       // Real-life colours: yellow Flowbee body, black everything else (electronics a touch glossier).
-      // The guard is printed in yellow now; use the Flowbee body's yellow for it.
-      const yellow = name === "flowbee_yellow_body" || name === "guard_long_v12";
+      const yellow = name === "flowbee_yellow_body";
+      const navy = name === "guard_long_v12";          // the guard is printed in navy blue
       m.material = new THREE.MeshStandardMaterial({
-        color: yellow ? new THREE.Color().setRGB(0.886, 0.533, 0.075, THREE.LinearSRGBColorSpace) : printed ? PRINTED : 0x1e1f23,
+        color: yellow ? src.color : navy ? NAVY : printed ? PRINTED : 0x1e1f23,
         roughness: yellow ? 0.5 : printed ? 0.72 : 0.42, metalness: yellow || printed ? 0 : 0.25,
-        side: THREE.DoubleSide, transparent: true, emissive: 0x1f3a6e, emissiveIntensity: 0,
+        side: THREE.DoubleSide, transparent: true, emissive: 0x2563eb, emissiveIntensity: 0,
       });
       m.castShadow = m.receiveShadow = true;
       meshes.push(m);
@@ -132,7 +133,7 @@ function addTag(p, id, normal, texLoader) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.magFilter = THREE.NearestFilter;
   tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, transparent: true, emissive: 0x1f3a6e, emissiveIntensity: 0 });
+  const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, transparent: true, emissive: 0x2563eb, emissiveIntensity: 0 });
   const plane = new THREE.Mesh(new THREE.PlaneGeometry(48 * MM, 48 * MM), mat);
   plane.position.copy(pos);
   plane.up.set(0, 0, 1);
@@ -169,7 +170,7 @@ function queueEdges() {
     if (!p) return;
     for (const m of p.meshes) {
       if (m.geometry.type === "PlaneGeometry") continue;
-      const dark = p.label !== "Flowbee body" && p.label !== "Guard";
+      const dark = p.label !== "Flowbee body";
       const line = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 30),
         new THREE.LineBasicMaterial({ color: dark ? 0x8a9099 : 0x111318, transparent: true, opacity: dark ? 0.55 : 0.4 }));
       line.userData.base = dark ? 0.55 : 0.4;
