@@ -107,9 +107,11 @@ class SerialLink(LinkBase):
             self._done.set()
         elif line.startswith("ERR"):
             self.last_error = line[4:]
+            self._done.set()        # e.g. HOME refused (cutter on the head): stop waiting, show why
 
     # --- commands
     def home(self):
+        self.last_error = None
         self._done.clear()
         self._write("H")
 

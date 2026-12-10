@@ -18,9 +18,11 @@ Start with [README.md](README.md) for how the hardware, PC controller and iPhone
 - **[`firmware/hairbarbot_guard/`](firmware/hairbarbot_guard/README.md) is the team's current, tested guard firmware**
   (Carlos, PlatformIO): Hall zeroing before every length change, 4x hardware encoder counting (about 1178 counts/mm),
   BNO055 head location, Python tools. Its pins and settings win over the other firmware folders.
-- **[`firmware/hairbarbot_handheld/`](firmware/hairbarbot_handheld/hairbarbot_handheld.ino)** (the app's serial
-  protocol, `pc/serial_link.py`) is **out of step**: it still expects a BNO085 on SPI and CPM/motor-direction guesses.
-  Port it to the hairbarbot_guard pins and settings before using it with the app.
+- **[`firmware/hairbarbot_handheld/`](firmware/hairbarbot_handheld/hairbarbot_handheld.ino)** is the main cutter
+  firmware (the apps' serial and Bluetooth protocol, `pc/serial_link.py`), on the hairbarbot_guard pins and settings.
+  **Homing decision (Dec 2026):** Hall HOME (in to the magnet, out to the release) once at power-up with the user's
+  consent, no re-zero between lengths, re-home only after `EVT REHOME`; HOME is refused while a force pad is pressed.
+  Don't bring back Carlos's per-change re-zero or LIFTWAIT (`firmware/hairbarbot_handheld_carlos/`, a reference copy).
 - **`firmware/guard_test_maker_esp32/`** is the earlier breadboard bench test.
 - Pins: motor Motor1 IO13 / IO27 (`MOTOR_REVERSED = false` in hairbarbot_guard); encoder C1 IO26, C2 IO25; Hall sensor
   OUT on IO35 from 3.3 V (magnet on the guard, sensor on a fixed part, 1–3 mm apart at the shortest length); force

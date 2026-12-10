@@ -218,6 +218,15 @@ sets the **guard length** (1/2" to 1-3/4", 12.7–44.45 mm), streams the BNO055 
 and the force pads, and takes the same commands over USB and Bluetooth. The full command list is at the top of
 the firmware file.
 
+**Homing (Hall mode, the default):** the guard homes **once after power-up, when the user agrees** (the board prints
+`EVT NEED_HOME` and never moves on its own). HOME runs in until the Hall sensor sees the magnet, then out until it lets
+go: that's the zero. It never touches the hard stop and is refused while a force pad is pressed (lift the cutter).
+Lengths then go straight there on the encoder count, with **no re-zero between lengths**. If the Hall ever sees the
+magnet where the encoder says it can't be, the board stops, clears "homed" and prints `EVT REHOME`: lift the cutter
+and HOME again. Once per build: HOME, measure the guard with calipers, send `TRIGLEN <mm>`. Until then the board
+refuses `G` lengths from the PC app. Carlos's version in `firmware/hairbarbot_handheld_carlos/` re-zeroes before
+every length change instead; the main firmware doesn't, on purpose (the PC sends new lengths while cutting).
+
 Libraries for the Rev 3 firmware (Arduino Library Manager): **NimBLE-Arduino** (2.x), **ESP32Encoder**. The BNO055
 is driven through its registers, so it needs no library. The older stepper firmware and `firmware/bench_test` use
 **AccelStepper** and **Adafruit BNO055**.
