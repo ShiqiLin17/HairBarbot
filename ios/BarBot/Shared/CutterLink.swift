@@ -103,9 +103,10 @@ struct CutterGuardStatus {
     }
 }
 
-/// One "IM t_us qw qx qy qz ax ay az lx ly lz gx gy gz cal" line: a raw BNO055 sample
+/// One "IM t_us qw qx qy qz ax ay az lx ly lz gx gy gz cal [f1 f2 f3]" line: a raw BNO055 sample
 /// (~100 a second), with the phone time it arrived. Units are the chip's raw integers:
-/// quaternion 16384 = 1, acceleration cm/s², turn rate 16 = 1 °/s.
+/// quaternion 16384 = 1, acceleration cm/s², turn rate 16 = 1 °/s. Newer firmware adds the three
+/// force pads (raw 0..4095, same order as EX: IO36 bottom left, IO39 top, IO34 bottom right).
 struct CutterIMULine {
     var boardMicros: Int64
     var q: [Int]           // w, x, y, z
@@ -113,14 +114,21 @@ struct CutterIMULine {
     var linear: [Int]      // gravity removed by the chip
     var gyro: [Int]
     var calibration: UInt8 // bits 7-6 system, 5-4 gyro, 3-2 accel, 1-0 mag (3 = done)
+    /// Force pads at the same board time (nil from older firmware).
+    var force: [Int]?
     /// `ProcessInfo.systemUptime` when the Bluetooth packet arrived (the ARFrame clock).
     var arrival: TimeInterval
 
     init?(line: Substring, arrival: TimeInterval) {
         let p = line.split(separator: " ")
-        guard p.count == 16, p[0] == "IM", let t = Int64(p[1]) else { return nil }
+        guard p.count == 16 || p.count == 19, p[0] == "IM", let t = Int64(p[1]) else { return nil }
         let n = p[2...14].compactMap { Int($0) }
         guard n.count == 13, let cal = UInt8(p[15]) else { return nil }
+        if p.count == 19 {
+            let f = p[16...18].compactMap { Int($0) }
+            guard f.count == 3 else { return nil }
+            force = f
+        }
         boardMicros = t
         q = Array(n[0..<4])
         acceleration = Array(n[4..<7])

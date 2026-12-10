@@ -126,7 +126,7 @@ struct GuardView: View {
         } header: {
             Text("Set length")
         } footer: {
-            Text("HOME first. Shorter than now: it goes in past the length, then out, so the last move is always outward. Lengths stop 0.5 mm short of the hard stop (13.2 mm); only HOME STOP goes to it. Sent while it's moving: it goes there next.")
+            Text("HOME first. Shorter than now: it goes in past the length, then out, so the last move is always outward. No re-zero between lengths. Hall mode: the shortest length is the zero + 0.5 mm (the guard never goes in to where the Hall switches on). Sent while it's moving: it goes there next.")
         }
     }
 
@@ -164,7 +164,7 @@ struct GuardView: View {
         } header: {
             Text("Home")
         } footer: {
-            Text("HOME uses the Hall sensor once HHZERO is saved: it creeps in until the Hall switches on (never reaching the hard stop) and stops there (~15.1 mm). Before HHZERO is saved it homes on the hard stop instead. HOME STOP always uses the hard stop: 1 mm out, creep in at low power, back off to 12.9 mm. To save HHZERO: HOME STOP, then HH and HHZERO AUTO in the console. Needed after every power-up.")
+            Text("Hall mode: HOME goes in until the Hall sees the magnet, then out until it lets go (the zero). It never touches the hard stop and is refused while a force pad is pressed (lift the cutter). Needed once after every power-up, and again after EVT REHOME (the Hall saw the magnet where the encoder said it couldn't be). HOME STOP always uses the hard stop: 1 mm out, creep in at low power, back off to 12.9 mm.")
         }
     }
 
@@ -287,9 +287,8 @@ struct GuardView: View {
                 set: { link.send("HALLMODE \($0 ? 1 : 0)") }))
                 .disabled(!ready)
             if link.guardStatus?.hallMode == true {
-                Button("Learn the Hall sensor (HALLCAL)") { link.send("HALLCAL") }.disabled(!ready)
                 HStack {
-                    TextField("Trigger length, mm", text: $triggerLength).keyboardType(.decimalPad)
+                    TextField("Guard length now, right after HOME, mm", text: $triggerLength).keyboardType(.decimalPad)
                     Button("Set (TRIGLEN)") { link.send("TRIGLEN \(triggerLength)") }
                         .disabled(Double(triggerLength) == nil)
                     Button("Auto") { link.send("TRIGLEN AUTO") }
@@ -299,7 +298,7 @@ struct GuardView: View {
         } header: {
             Text("Setup (saved on the board)")
         } footer: {
-            Text("Counts per mm: 1178 was measured with calipers (844 counts per screw turn, 0.716 mm per turn). The displacement test suggests a correction and the slack.\n\nHall sensor (IO35): turn it on once it's wired, then HALLCAL (the guard goes home, then out ~20 mm). Then ZERO, measure the guard with calipers, and set TRIGLEN.")
+            Text("Counts per mm: 1178 was measured with calipers (844 counts per screw turn, 0.716 mm per turn). The displacement test suggests a correction and the slack.\n\nHall sensor (IO35, on by default): once per build, HOME, measure the guard with calipers without moving it, and set TRIGLEN. Until then the board refuses G lengths from the PC app (L still works).")
         }
     }
 

@@ -80,8 +80,8 @@ const int MOT_IN2_PIN = 27;   // Motor1 driver (net MOT2)
 const int ENC_A_PIN   = 26;   // encoder C1 (IO26 S pin)
 const int ENC_B_PIN   = 25;   // encoder C2 (IO25 S pin)
 const int HALL_PIN    = 35;   // Hall sensor OUT (schematic net HALL). Input-only ADC1 pin, no internal pull-up
-const int FSR_A_PIN   = 36;   // force pad TOUCH1 (top)
-const int FSR_B_PIN   = 39;   // force pad TOUCH2 (bottom)
+const int FSR_A_PIN   = 36;   // force pad TOUCH1 (bottom edge, left of center seen from the front)
+const int FSR_B_PIN   = 39;   // force pad TOUCH2 (top edge, center). The third pad (IO34) isn't read here.
 const int IMU_SDA = 21, IMU_SCL = 22, IMU_RST = 33;   // BNO055 (V4). INT (IO14) is wired but not needed
 // IO14 is shared with Motor3: set the board's "Motor and IO Switch" to IO.
 const int LED_PIN     = 16;   // onboard LED: on = guard at its length and ready

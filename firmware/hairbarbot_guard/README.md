@@ -48,7 +48,7 @@ Everything else is as before:
 |---|---|
 | Motor | Motor1 terminal (IO13/IO27) |
 | Encoder | IO26 / IO25 |
-| Force pads | IO36 / IO39 |
+| Force pads (seen from the front) | IO36 bottom left of center, IO34 bottom right of center, IO39 top center (this firmware reads only 36 and 39) |
 | BNO055 SDA / SCL | IO21 / IO22 |
 | BNO055 Vin / GND | 3.3V / GND |
 | BNO055 RST | IO33 |

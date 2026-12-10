@@ -4,11 +4,14 @@
 //
 //  Files (copy them off the phone: Files app → BarBot → TrackLogs):
 //    cutter-log-v2.csv   one row per tag picture (raw tag pose in cam_* columns)
-//    cutter-imu.csv      every IMU sample (raw BNO055 units, phone time already mapped)
+//    cutter-imu-v2.csv   every IMU sample (raw BNO055 units, phone time already mapped; the older
+//                        cutter-imu.csv works too)
+//    cutter-contact.csv  optional: every pressed force pad sent to the filter (--contacts)
 //    imu-mount.json      the saved Calibrate IMU result
 //
-//  swift run FusionReplay cutter-log-v2.csv cutter-imu.csv imu-mount.json [run id]
-//  With no run id, the newest run in the files is used.
+//  swift run FusionReplay cutter-log-v2.csv cutter-imu.csv imu-mount.json [run id] [--contacts cutter-contact.csv]
+//  With no run id, the newest run in the files is used. With --contacts, the pressed force pads
+//  are fed in too (FUSION_USE_CONTACT=0 to compare without them).
 //  Try other noise values with environment variables (see FusionConfig), e.g.
 //    FUSION_BIAS_WALK=0.01 FUSION_ACCEL_NOISE=0.03 swift run FusionReplay …
 //
@@ -43,9 +46,15 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
-let args = CommandLine.arguments
+var args = CommandLine.arguments
+var contactPath: String?
+if let i = args.firstIndex(of: "--contacts") {
+    guard i + 1 < args.count else { fail("--contacts needs a file") }
+    contactPath = args[i + 1]
+    args.removeSubrange(i...(i + 1))
+}
 guard args.count >= 4 else {
-    fail("usage: FusionReplay <cutter-log-v2.csv> <cutter-imu.csv> <imu-mount.json> [run id]")
+    fail("usage: FusionReplay <cutter-log-v2.csv> <cutter-imu.csv> <imu-mount.json> [run id] [--contacts cutter-contact.csv]")
 }
 let log: CSV, imuLog: CSV
 do {
@@ -68,6 +77,9 @@ override("FUSION_BIAS_WALK") { config.biasWalk = $0 }
 override("FUSION_BIAS_INITIAL") { config.biasInitial = $0 }
 override("FUSION_ALIGN_WALK_DEG") { config.alignWalk = $0 * .pi / 180 }
 override("FUSION_VELOCITY_TAU") { config.velocityTau = $0 }
+override("FUSION_CONTACT_SIGMA") { config.contactSigma = $0 }
+override("FUSION_CONTACT_TARGET") { config.contactTarget = $0 }
+override("FUSION_USE_CONTACT") { config.useContact = $0 != 0 }
 
 let run = args.count >= 5 ? args[4] : (log.rows.compactMap { log.value($0, "run") }.max() ?? "")
 print("run \(run)")
@@ -76,10 +88,12 @@ print("run \(run)")
 enum Input {
     case imu(IMUSample)
     case tag(TagMeasurement)
+    case contact(ContactMeasurement)
     var time: Double {
         switch self {
         case .imu(let s): s.time
         case .tag(let t): t.time
+        case .contact(let c): c.time
         }
     }
 }
@@ -107,6 +121,25 @@ for row in log.rows where log.value(row, "run") == run {
                                tagsUsed: Int(log.value(row, "used") ?? "1") ?? 1,
                                rmsPx: log.double(row, "rms_px") ?? 1, ambiguous: false))
 }
+// Pressed force pads (one row per pad; rows with the same phone_t are one contact)
+var contactInputs: [Input] = []
+if let contactPath {
+    let contactLog: CSV
+    do { contactLog = try CSV(path: contactPath) } catch { fail("\(error.localizedDescription)") }
+    var byTime: [Double: [ContactPad]] = [:]
+    for row in contactLog.rows where contactLog.value(row, "run") == run {
+        let names = ["bx_mm", "by_mm", "bz_mm", "sx_mm", "sy_mm", "sz_mm", "nx", "ny", "nz"]
+        let v = names.compactMap { contactLog.double(row, $0) }
+        guard let t = contactLog.double(row, "phone_t"), v.count == 9 else { continue }
+        let pad = ContactPad(id: Int(contactLog.value(row, "pad") ?? "0") ?? 0,
+                             padInBody: Vec3(v[0], v[1], v[2]) / 1000, surfacePoint: Vec3(v[3], v[4], v[5]) / 1000,
+                             normal: Vec3(v[6], v[7], v[8]))
+        byTime[t, default: []].append(pad)
+    }
+    contactInputs = byTime.map { .contact(ContactMeasurement(time: $0.key, pads: $0.value)) }
+    print("\(contactInputs.count) contacts (force pads pressed)")
+}
+
 guard !imuInputs.isEmpty, tags.count >= 10 else {
     fail("run \(run): \(imuInputs.count) IMU samples and \(tags.count) tag poses; need both")
 }
@@ -127,11 +160,13 @@ for gap in [0.25, 0.5, 1.0, 2.0] {
         guard let check = tags.first(where: { $0.time > gapEnd }) else { break }
         let filter = CutterFusionFilter(config: config, mount: mount)
         let kept = tags.filter { $0.time < gapStart }.map(Input.tag)
-        let inputs = (imuInputs.filter { $0.time <= check.time } + kept).sorted { $0.time < $1.time }
+        let inputs = (imuInputs.filter { $0.time <= check.time } + kept
+                      + contactInputs.filter { $0.time <= check.time }).sorted { $0.time < $1.time }
         for input in inputs {
             switch input {
             case .imu(let s): filter.addIMU(s)
             case .tag(let t): filter.addTag(t)
+            case .contact(let c): filter.addContact(c)
             }
         }
         if let e = filter.estimate(at: check.time) {

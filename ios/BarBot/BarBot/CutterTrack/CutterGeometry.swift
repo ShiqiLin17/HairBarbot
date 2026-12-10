@@ -47,11 +47,30 @@ nonisolated enum CutterGeometry {
         TagMount(id: 2, name: "back", center: SIMD3(0.0, 0.0819, 0.0470), outward: SIMD3(0, 1, 0), mountedQuarterTurns: 2),
     ]
 
-    /// Points on the guard's contact face (meters): the two force-sensor pucks, then the two
-    /// ends of the pad bar. The guard-to-scalp distance is the smallest of these.
-    static let guardPoints: [SIMD3<Float>] = [
-        SIMD3(0.0, -0.0831, 0.0156),
-        SIMD3(0.0, -0.0831, -0.0172),
+    /// One force pad (FSR) on the guard's contact face.
+    nonisolated struct ForcePad: Sendable {
+        /// Index in the force lists the cutter sends (EX, IM): 0 = IO36, 1 = IO39, 2 = IO34.
+        let index: Int
+        let pin: Int
+        let name: String
+        /// The pad's contact point (meters, cutter frame) with the guard at `cadGuardMm`.
+        let point: SIMD3<Float>
+    }
+
+    /// The three force pads, seen from the front with +Z up. Heights from the CAD's earlier two-puck
+    /// layout (top plug z = +15.6 mm, bottom bar z = −17.2 mm); the bottom pads' sideways spots
+    /// measured on the cutter (2026-12-08): left 15 mm, right 20 mm from center.
+    /// "Left" is −X, as for the tags (assumed). Check with the HUD dots: press one pad on the head and its
+    /// dot (and the matching point in the 3-D view) should light up.
+    static let forcePads: [ForcePad] = [
+        ForcePad(index: 0, pin: 36, name: "bottom left", point: SIMD3(-0.0150, -0.0831, -0.0172)),
+        ForcePad(index: 1, pin: 39, name: "top", point: SIMD3(0.0, -0.0831, 0.0156)),
+        ForcePad(index: 2, pin: 34, name: "bottom right", point: SIMD3(0.0200, -0.0831, -0.0172)),
+    ]
+
+    /// Points on the guard's contact face (meters): the three force pads (in `forcePads` order),
+    /// then the two ends of the pad bar. The guard-to-scalp distance is the smallest of these.
+    static let guardPoints: [SIMD3<Float>] = forcePads.map(\.point) + [
         SIMD3(-0.0350, -0.0826, -0.0010),
         SIMD3(0.0300, -0.0826, -0.0010),
     ]

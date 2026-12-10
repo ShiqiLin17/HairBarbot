@@ -33,6 +33,7 @@ struct CutterTrackView: View {
     @AppStorage("cutterSwapSideTags") private var swapSides = true   // ID 0 on the right plate, ID 1 on the left
     @AppStorage("cutterTagDecimate") private var decimate = 2.0
     @AppStorage("cutterForceThreshold") private var forceThreshold = 400
+    @AppStorage("cutterUseContact") private var useContact = true
     @AppStorage("cutterPanelFolded") private var panelFolded = false
     @AppStorage("cutterIMUFusion") private var fusionOn = true
     @AppStorage("cutterIMUMount") private var mountJSON = ""
@@ -114,7 +115,7 @@ struct CutterTrackView: View {
     private var rotations: [Int: Int] { [0: rotation0, 1: rotation1, 2: rotation2] }
 
     private var settingsKey: String {
-        "\(tagSizeMm)|\(rotation0)|\(rotation1)|\(rotation2)|\(swapSides)|\(decimate)|\(forceThreshold)|"
+        "\(tagSizeMm)|\(rotation0)|\(rotation1)|\(rotation2)|\(swapSides)|\(decimate)|\(forceThreshold)|\(useContact)|"
             + "\(fusionOn)|\(mountJSON)|\(hideSigmaMm)|\(maxCoast)|\(showRaw)"
     }
 
@@ -128,7 +129,7 @@ struct CutterTrackView: View {
         guard let session else { return }
         session.settings = CutterTrackSettings(tagSizeMm: tagSizeMm, rotations: rotations, swapSides: swapSides,
                                                decimate: Float(decimate), forceThreshold: forceThreshold,
-                                               hideSigmaMm: hideSigmaMm, maxCoast: maxCoast)
+                                               useContact: useContact, hideSigmaMm: hideSigmaMm, maxCoast: maxCoast)
         session.scene.setTagRotations(rotations, swapSides: swapSides)
         session.scene.showRaw = showRaw
         session.setMount(mount)
@@ -364,10 +365,14 @@ struct CutterTrackView: View {
                         Text("Touching above \(forceThreshold) (raw)")
                     }
                     Text(cutterLink.connectedName == nil ? "Cutter not connected (Cutter tab)."
-                         : "Force sensors now: \(state.forceMax.map(String.init) ?? "–")")
+                         : "Pads now (bottom left, top, bottom right): "
+                            + (state.forceRaw.map { $0.map(String.init).joined(separator: ", ") } ?? "–"))
                         .foregroundStyle(.secondary)
+                    Toggle("Use contact in the IMU fusion", isOn: $useContact)
                 } header: {
                     Text("Force sensors")
+                } footer: {
+                    Text("Touching = this much above the pad's own resting reading. With contact on, a pressed pad pulls that point of the guard onto the head model (needs IMU fusion and a lined-up head). Turn it off to compare: the logs keep each pad's distance before the pull either way.")
                 }
                 Section {
                     Picker("Head", selection: $headName) {
@@ -468,7 +473,19 @@ struct CutterTrackView: View {
         let distance = state.guardDistance.map { String(format: "guard to scalp %+.1f mm", $0 * 1000) }
             ?? "guard to scalp: –"
         guard let force = state.forceMax else { return distance + " · force sensors: not connected" }
-        return distance + " · force \(force)" + (state.contact ? " TOUCHING" : "")
+        // pads in the order bottom left, top, bottom right: ● pressed, ○ not
+        let dots = state.padsPressed.map { $0 ? "●" : "○" }.joined()
+        var text = distance + " · force \(force) · pads \(dots)" + (state.contact ? " TOUCHING" : "")
+        if state.contact, let c = state.contactInnovation, lastFrameIsRecent(c.time) {
+            let mm = c.distancesMm.map { String(format: "%+.1f", $0.mm) }.joined(separator: " ")
+            text += " · before pull \(mm) mm" + (c.accepted ? "" : useContact ? " (ignored)" : " (off)")
+        }
+        return text
+    }
+
+    /// A contact update this recent still describes the current press.
+    private func lastFrameIsRecent(_ time: Double) -> Bool {
+        ProcessInfo.processInfo.systemUptime - time < 0.5
     }
 
     private var thermalText: String {

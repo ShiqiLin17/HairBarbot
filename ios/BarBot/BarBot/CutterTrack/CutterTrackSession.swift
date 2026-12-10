@@ -16,6 +16,11 @@
 //    - Tags only (fusion off, not calibrated, or no IMU): as before, One Euro smoothing; held at the
 //      last pose and faded after 0.5 s without tags, hidden after 3 s.
 //
+//  Force pads: each IM line carries the three pads (ForceContact turns them into pressed or not).
+//  With fusion running and a head, each pressed pad becomes a contact for the filter (at most
+//  20 a second): the head surface under the pad, as a plane in the camera frame. The filter pulls
+//  that pad onto the plane (CutterFusionFilter's contact update).
+//
 
 import ARKit
 import CutterFusion
@@ -29,6 +34,8 @@ struct CutterTrackSettings {
     var swapSides = true
     var decimate: Float = 2
     var forceThreshold = 400
+    /// Feed pressed force pads into the fusion (off: still logged, for comparison).
+    var useContact = true
     /// IMU fusion: hide the cutter when the guard's uncertainty passes this (mm), or after this long
     /// without tags (s).
     var hideSigmaMm = 25.0
@@ -40,6 +47,9 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
     static let staleAfter = 0.5           // tags only: seconds without a tag pose before drawing faded
     static let hideAfter = 3.0            // tags only: seconds without a tag pose before hiding
     static let fusedWithin = 0.15         // fusion: a tag this recent counts as "tags seen"
+    /// Contacts sent to the filter at most this often (s). Its noise (contactSigma) is per update,
+    /// and head-model error doesn't average out over time, so more updates would over-trust it.
+    static let contactInterval = 0.05
 
     let state: CutterTrackState
     let scene = CutterScene()
@@ -70,6 +80,10 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
     private var lastTagSubmit: TimeInterval = 0
     private var lastFrameTime: TimeInterval = 0
     private var running = false
+    private var forceContact = ForceContact()
+    private var lastContactTime = -Double.infinity
+    /// Phone time of the newest IM line that carried the force pads (older firmware: EX only).
+    private var lastIMUForceTime = -Double.infinity
 
     init(state: CutterTrackState) {
         self.state = state
@@ -258,7 +272,9 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
                                rawGyro: line.gyro, calibration: line.calibration)
         if fusion.mount.isCalibrated { fusion.addIMU(sample) }
         calibration?.addIMU(sample, unshiftedTime: mapped.unshifted)
-        state.recorder?.addIMU(CutterRecorder.IMURow(line: line, time: mapped.time))
+        if let force = line.force { handleForce(force, time: mapped.time, fromIMU: true) }
+        state.recorder?.addIMU(CutterRecorder.IMURow(line: line, time: mapped.time,
+                                                     pressed: line.force == nil ? nil : forceContact.pressed))
         // HUD numbers, once a second (not 100 times)
         imuCount += 1
         let elapsed = Date().timeIntervalSince(imuCountStart)
@@ -365,15 +381,83 @@ final class CutterTrackSession: NSObject, ARSessionDelegate {
         record(frame)
     }
 
+    /// Force pads from the EX line (10 a second), only when the IM lines don't carry them (older
+    /// firmware). Also passes the settings on.
     private func updateForce() {
-        guard let force = cutterLink?.extra?.force, !force.isEmpty, cutterLink?.connectedName != nil else {
-            state.forceMax = nil
-            state.contact = false
+        forceContact.threshold = settings.forceThreshold
+        fusion.config.useContact = settings.useContact
+        guard let force = cutterLink?.extra?.force, force.count == 3, cutterLink?.connectedName != nil else {
+            if state.forceMax != nil {
+                state.forceMax = nil
+                state.forceRaw = nil
+                forceContact.reset()
+                setPressed([false, false, false])
+            }
             return
         }
+        if lastFrameTime - lastIMUForceTime > 0.3 {
+            handleForce(force, time: lastFrameTime, fromIMU: false)
+        }
+    }
+
+    private var motorRunning: Bool {
+        (cutterLink?.extra?.motorPower ?? 0) != 0 || cutterLink?.status?.state == 1
+    }
+
+    /// One reading of the three pads. From an IM line (timestamped): may become a contact update.
+    private func handleForce(_ force: [Int], time: TimeInterval, fromIMU: Bool) {
+        if fromIMU { lastIMUForceTime = time }
+        let pressed = forceContact.update(force: force, time: time, motorRunning: motorRunning)
+        setPressed(pressed)
         let top = force.max() ?? 0
-        state.forceMax = top
-        state.contact = top >= settings.forceThreshold
+        if state.forceMax != top { state.forceMax = top }
+        if state.forceRaw != force { state.forceRaw = force }
+        if fromIMU, forceContact.anyPressed, time - lastContactTime >= Self.contactInterval {
+            addContact(pressed: pressed, time: time)
+        }
+    }
+
+    private func setPressed(_ pressed: [Bool]) {
+        guard state.padsPressed != pressed else { return }
+        state.padsPressed = pressed
+        state.contact = pressed.contains(true)
+        scene.setPressedPads(pressed)
+    }
+
+    /// Each pressed pad → the head surface under it (nearest point and outward normal), turned into
+    /// the real camera frame C, → the filter. Head pose taken as known (the newest one).
+    private func addContact(pressed: [Bool], time: TimeInterval) {
+        guard fusionBlockReason(now: time) == nil, let head = state.headWorld, let headDistance,
+              let e = fusion.estimate(at: time) else { return }
+        let offset = CutterGeometry.guardOffset(lengthMm: state.guardLengthMm)
+        let cameraToHead = head.inverse * lastCameraToWorld
+        let headToCamera = cameraToHead.inverse
+        let pads = CutterGeometry.forcePads.filter { $0.index < pressed.count && pressed[$0.index] }
+        let bodyPoints = pads.map { Vec3($0.point + offset) }
+        // Pad in C → ARKit camera space (p ↦ −p, see Frames) → head space
+        let headPoints = bodyPoints.map { b -> SIMD3<Float> in
+            let cam = Frames.arkitPoint(fromReal: e.origin + e.rotation * b)
+            let h = cameraToHead * SIMD4(Float(cam.x), Float(cam.y), Float(cam.z), 1)
+            return SIMD3(h.x, h.y, h.z)
+        }
+        let planes = headDistance.planes(headPoints)
+        var contactPads: [ContactPad] = []
+        for (i, pad) in pads.enumerated() {
+            guard let plane = planes[i] else { continue }
+            let q = headToCamera * SIMD4(plane.point, 1)
+            let n = headToCamera * SIMD4(plane.normal, 0)
+            contactPads.append(ContactPad(id: pad.index, padInBody: bodyPoints[i],
+                                          surfacePoint: Frames.realPoint(fromARKitCamera: Vec3(SIMD3(q.x, q.y, q.z))),
+                                          normal: Frames.realPoint(fromARKitCamera: Vec3(SIMD3(n.x, n.y, n.z)))))
+        }
+        guard !contactPads.isEmpty else { return }
+        let measurement = ContactMeasurement(time: time, pads: contactPads)
+        fusion.addContact(measurement)
+        lastContactTime = time
+        if let innovation = fusion.lastContactInnovation, innovation.time == time {
+            state.contactInnovation = innovation
+            state.recorder?.addContact(measurement, innovation: innovation)
+        }
     }
 
     /// The guard length the cutter reports moves the guard in the scene, its contact points (for
