@@ -77,9 +77,28 @@ A guided app with no engineering numbers on screen. Its look follows
 
 | Screen | What the user sees |
 |---|---|
-| **Home** | Cutter card (**Connect**: placeholder, Bluetooth comes later), **Start Haircut**, **Scan a New Head**, and **People** (saved heads; tap for a 3D view, **Rescan**, **Delete**). |
+| **Home** | Cutter card (**Connect**: the PC controller over Wi-Fi, see below; Bluetooth comes later), **Start Haircut**, **Scan a New Head**, and **People** (saved heads; tap for a 3D view, **Rescan**, **Delete**). |
 | **Scan** | Get ready (swim cap, no glasses/earbuds, light, phone on a stand) → how scanning works (go slowly; play each sound: tick = good, low beep = slow down, chime = done) → **Scan 1: turn right** until the sounds stop → check it → **Scan 2: turn left** → check the merge of 1 + 2 → **Scan 3: hold the phone and raise it over the head** → check the merge of all three → the head model is fitted → **save under the person's name**. Each check screen has **Redo** for the latest scan only. A spoken 5-second countdown, spoken prompts, and a chime when a scan ends, since the person can't see the screen while turning. |
-| **Haircut** | Choose the person → choose a style (**placeholder**) → ready screen (**placeholder** for the cutting screen: line-up, live tracking, STOP button). |
+| **Haircut** | Choose the person → **choose a style** on their own scanned head (Fade, Soft fade, Classic short, Short all over, Even 2 / 2.5 cm), colored by cut length; **Adjust lengths** sets top / front / sides / back / neck and the fade → **Ready**: connect, home the guard, calibrate, **Start Haircut** → **cutting screen**: the cutter's spot on the head, the guard length now and the style's length there, **Finish**, and a **STOP** button that is always on screen. **Practice without the cutter** runs the same screen with a pretend cutter, so you can see the guard follow a fade with no hardware. |
+
+### Haircut styles and the cutter
+
+The styles in `HaircutStyles.swift` are a port of `pc/styles.py` (same keys, same length at every
+spot; keep the two in step). The phone sends the chosen style to the PC controller, which already
+tracks where the cutter is on the head (BNO055 + AprilTags) and keeps sending the guard the length for
+that spot (`G <mm>`, every loop), so the guard adjusts on the go as the cutter moves. It homes once, at the
+start. With the main firmware (`HALLMODE 0`, the default) each new length is a direct move; Carlos's
+version (`firmware/hairbarbot_handheld_carlos/`) re-zeroes on the Hall sensor before every change and
+waits for the cutter to be lifted:
+
+1. On the PC: `python app.py --sim --lan` (no hardware) or `python app.py --port <serial port> --lan`.
+   `--lan` lets phones on the same Wi-Fi connect; it prints the address to type, like `192.168.1.20:5000`.
+2. In the app: **Start Haircut** → person → style → **Connect** and type that address.
+3. On the Ready screen, **Home** the guard and use **Standard** calibration (or calibrate from the PC's operator page),
+   then **Start Haircut**.
+
+Later the same screens can talk to the board over Bluetooth (`Shared/CutterLink.swift`) by replacing the
+inside of `CutterConnection`.
 
 Saved data: the fitted head as `Heads/<name>.json` (same format as BarBot's saved heads)
 and the merged scan as `Scans/<name>-merged.ply`. Scans in progress are kept in
@@ -90,7 +109,7 @@ and the merged scan as `Scans/<name>-merged.ply`. Scans in progress are kept in
 
 | Where | What |
 |---|---|
-| `ios/BarBot/HairBarbot/` | The user app (SwiftUI). `HomeView`, `ScanFlow` (the scan steps) + `ScanFlowView`, `GuidedScanView`, `HaircutFlowView`, `CutterConnection` (placeholder), `BrandStyles` |
+| `ios/BarBot/HairBarbot/` | The user app (SwiftUI). `HomeView`, `ScanFlow` (the scan steps) + `ScanFlowView`, `GuidedScanView`, `HaircutFlowView` (style, ready, cutting, practice), `HaircutStyles` (styles, port of `pc/styles.py`), `HaircutHeadView` (head colored by cut length), `CutterConnection` (Wi-Fi link to the PC controller), `BrandStyles` |
 | `ios/BarBot/BarBot/` | The test app (SwiftUI). `ScanView`, `HeadFitView`, `MergeView`, `TrackView`, `DepthCheck`, `OneEuroFilter`, `TrackRecorder`, … |
 | `ios/BarBot/BarBot/Guard/` | The Guard tab: `GuardView` (controls, gauge, setup) and `GuardTests` (displacement test and length sequence, ported from the team's guard scripts) |
 | `ios/BarBot/BarBot/CutterTrack/` | The Cutter Track tab: `CutterGeometry` (tag and guard positions from the CAD, guard extension), `CutterTagTracker` (tags → cutter pose, in the background), `CutterTrackSession` (face tracking + head + cutter each frame, tags + IMU into the fusion filter), `CutterScene` (3D view), `CutterTrackView`, `cutter.obj` + `cutter_guard.obj` (made by `tools/cutter_model/`; the guard is separate so it can slide) |

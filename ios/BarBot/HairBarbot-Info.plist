@@ -5,5 +5,13 @@
 	<!-- For now: show Documents (scans, saved heads) in the Files app, to check scans while testing. -->
 	<key>UIFileSharingEnabled</key>
 	<true/>
+	<!-- Talks to the HairBarbot controller on the PC over the local Wi-Fi (plain HTTP on the LAN). -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>HairBarbot connects to the cutter's controller on your Wi-Fi to send your haircut and follow it live.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 </dict>
 </plist>

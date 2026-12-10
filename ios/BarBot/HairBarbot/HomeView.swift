@@ -12,7 +12,8 @@ import SwiftUI
 enum Route: Hashable {
     case choosePerson
     case chooseStyle(person: String)
-    case ready(person: String, style: String)
+    case ready(person: String, plan: HaircutPlan)
+    case cutting(person: String, plan: HaircutPlan, practice: Bool)
 }
 
 /// Opens the scan flow, optionally for someone already saved (rescan).
@@ -59,8 +60,10 @@ struct HomeView: View {
                     ChoosePersonScreen(path: $path, onScan: { scanRequest = ScanRequest() })
                 case .chooseStyle(let person):
                     ChooseStyleScreen(person: person, path: $path)
-                case .ready(let person, let style):
-                    ReadyScreen(person: person, style: style, path: $path)
+                case .ready(let person, let plan):
+                    ReadyScreen(person: person, plan: plan, path: $path)
+                case .cutting(let person, let plan, let practice):
+                    CuttingScreen(person: person, plan: plan, practice: practice, path: $path)
                 }
             }
         }
