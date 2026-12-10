@@ -28,9 +28,11 @@ enum GuardLength {
     static let presets: [Double] = (3...7).map { Double($0) * 6.35 }
 
     /// 25.4 -> 1", 31.75 -> 1-1/4"; not a 1/4" step -> 1.10".
+    /// Any value is safe: zero, negative (board not homed yet) or NaN just show as decimal inches.
     static func inchLabel(_ mm: Double) -> String {
+        guard mm.isFinite else { return "–" }
         let q = (mm / 6.35).rounded()
-        if abs(mm - q * 6.35) > 0.3 { return String(format: "%.2f\"", mm / 25.4) }
+        if mm < 6.0 || abs(mm - q * 6.35) > 0.3 { return String(format: "%.2f\"", mm / 25.4) }
         let quarters = Int(q)
         let whole = quarters / 4, rem = quarters % 4
         let frac = ["", "1/4", "1/2", "3/4"][rem]
