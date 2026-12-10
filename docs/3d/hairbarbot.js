@@ -17,13 +17,12 @@ const PARTS = [
   ["n20_with_m4x55_screw", "N20 gearmotor + M4 × 55 lead screw", "Drive", [0, 120, 0], 3, false],
   ["d22_motor_cap", "Motor cap", "Frame", [0, 0, 70], 4, true],
   ["m4_nut_in_trap", "M4 captive nut", "Drive", [0, 0, 60], 5, false],
-  ["guard_long_with_nut_and_fsr", "Outer guard", "Guard", [0, -140, 0], 6, true],
-  ["duct_sleeve_S2_v2", "Duct sleeve S2", "Guard", [0, -100, 0], 7, true],
-  ["duct_sleeve_S1_v2", "Duct sleeve S1", "Guard", [0, -120, 0], 8, true],
-  ["fsr_sensors", "Force sensors (FSR)", "Sensing", [0, -80, 0], 9, false],
-  ["fsr_pucks", "FSR pucks", "Sensing", [0, -95, 0], 10, true],
-  ["top_pad_plug", "Top pad", "Sensing", [0, -105, 0], 11, true],
-  ["bottom_pad_bar", "Bottom pad bar", "Sensing", [0, -105, -25], 12, true],
+  ["guard_long_v12", "Guard", "Guard", [0, -140, 0], 6, true],
+  ["front_retainer_plate", "Front retainer plate", "Guard", [0, -170, 0], 7, true],
+  ["duct_F4", "Duct frame F4", "Guard", [0, -95, 0], 8, true],
+  ["duct_F3", "Duct frame F3", "Guard", [0, -110, 0], 9, true],
+  ["duct_F2", "Duct frame F2", "Guard", [0, -125, 0], 10, true],
+  ["duct_F1", "Duct frame F1", "Guard", [0, -140, 0], 11, true],
   ["printed_spacers_15mm", "15 mm spacers", "Electronics", [0, 0, 80], 13, true],
   ["maker_esp32_tray_complete", "Electronics tray", "Electronics", [0, 0, 120], 14, true],
   ["tray_left_bracket", "Left bracket", "Electronics", [-90, 0, 0], 15, true],
@@ -35,10 +34,10 @@ const PARTS = [
   ["tag_plate_rear", "Tag plate, rear (ID 2)", "Tracking", [0, 110, 0], 19.8, true],
 ];
 const TAGS = { tag_plate_left: [0, [-1, 0, 0]], tag_plate_right: [1, [1, 0, 0]], tag_plate_rear: [2, [0, 1, 0]] };
-// Guard travel per mm of cut length (sleeves telescope at fixed ratios; from the two CAD assemblies)
-const TRAVEL = { guard_long_with_nut_and_fsr: 1, m4_nut_in_trap: 1, fsr_pucks: 1, fsr_sensors: 1, top_pad_plug: 1,
-  bottom_pad_bar: 1, duct_sleeve_S1_v2: 20.55 / 31.75, duct_sleeve_S2_v2: 10.4 / 31.75 };
-const GUARD_MIN = 13;
+// Guard travel per mm of cut length (the duct frames telescope at fixed ratios; from the v12 CAD at 1/2" and 56 mm)
+const TRAVEL = { guard_long_v12: 1, front_retainer_plate: 1, m4_nut_in_trap: 1,
+  duct_F1: 10.45 / 43.5, duct_F2: 19.35 / 43.5, duct_F3: 28.25 / 43.5, duct_F4: 37.15 / 43.5 };
+const GUARD_MIN = 12.7;   // the CAD model is at 1/2" (12.7 mm)
 const STEP_GAP = 0.34, STEP_DUR = 0.95; // seconds
 
 const $ = (id) => document.getElementById(id);
@@ -94,7 +93,7 @@ loader.load("hairbarbot.glb", (gltf) => {
       const src = m.material;
       // Real-life colours: yellow Flowbee body, black everything else (electronics a touch glossier).
       // The guard is printed in yellow now; use the Flowbee body's yellow for it.
-      const yellow = name === "flowbee_yellow_body" || name === "guard_long_with_nut_and_fsr";
+      const yellow = name === "flowbee_yellow_body" || name === "guard_long_v12";
       m.material = new THREE.MeshStandardMaterial({
         color: yellow ? new THREE.Color().setRGB(0.886, 0.533, 0.075, THREE.LinearSRGBColorSpace) : printed ? PRINTED : 0x1e1f23,
         roughness: yellow ? 0.5 : printed ? 0.72 : 0.42, metalness: yellow || printed ? 0 : 0.25,
@@ -170,7 +169,7 @@ function queueEdges() {
     if (!p) return;
     for (const m of p.meshes) {
       if (m.geometry.type === "PlaneGeometry") continue;
-      const dark = p.label !== "Flowbee body" && p.label !== "Outer guard";
+      const dark = p.label !== "Flowbee body" && p.label !== "Guard";
       const line = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 30),
         new THREE.LineBasicMaterial({ color: dark ? 0x8a9099 : 0x111318, transparent: true, opacity: dark ? 0.55 : 0.4 }));
       line.userData.base = dark ? 0.55 : 0.4;
