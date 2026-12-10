@@ -85,8 +85,11 @@ A guided app with no engineering numbers on screen. Its look follows
 
 The styles in `HaircutStyles.swift` are a port of `pc/styles.py` (same keys, same length at every
 spot; keep the two in step). The phone sends the chosen style to the PC controller, which already
-tracks where the cutter is on the head (BNO055 + AprilTags) and drives the guard there, re-homing on
-the Hall sensor:
+tracks where the cutter is on the head (BNO055 + AprilTags) and keeps sending the guard the length for
+that spot (`G <mm>`, every loop), so the guard adjusts on the go as the cutter moves. It homes once, at the
+start. With the main firmware (`HALLMODE 0`, the default) each new length is a direct move; Carlos's
+version (`firmware/hairbarbot_handheld_carlos/`) re-zeroes on the Hall sensor before every change and
+waits for the cutter to be lifted:
 
 1. On the PC: `python app.py --sim --lan` (no hardware) or `python app.py --port <serial port> --lan`.
    `--lan` lets phones on the same Wi-Fi connect; it prints the address to type, like `192.168.1.20:5000`.

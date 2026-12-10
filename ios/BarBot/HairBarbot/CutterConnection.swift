@@ -4,7 +4,7 @@
 //
 //  The phone's link to the cutter, for now over Wi-Fi to the PC controller (pc/app.py).
 //  The PC already knows where the cutter is on the head (IMU + AprilTags) and moves the
-//  guard to the chosen style's length there, slowly, re-homing on the Hall sensor.
+//  guard to the chosen style's length there continuously, as the cutter moves (homed once at the start).
 //  The phone sends the style (POST /api/start), shows the live state (GET /api/state)
 //  and can always stop the cut (POST /api/stop).
 //
