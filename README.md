@@ -81,9 +81,9 @@ directions and points into spots.
 ## What's in the repo
 
 ```
-firmware/hairbarbot_handheld/  full firmware for a haircut (Maker-ESP32): guard drive, BNO055, force pads,
+firmware/hairbarbot_handheld/  full firmware for a haircut (Rev 8: Freenove ESP32-WROVER + TB6612): guard drive, BNO055, force pads,
                                USB + Bluetooth link to the laptop controller and the iPhone apps
-firmware/guard_test_maker_esp32/  the team's bench test that got the guard mechanism working (serial commands)
+firmware/guard_test_maker_esp32/  the team's bench test that got the guard mechanism working (old Maker-ESP32 pins)
 firmware/fsr_test/             streams the 3 force-pad voltages; RESULTS.md = chosen resistor (33k) + touch thresholds
 pc/app.py                      controller + API (python app.py --sim  /  --port /dev/cu.usbmodem...)
 pc/controller.py               50 Hz loop: seated? -> where -> length -> clipper allowed? -> coverage map
@@ -190,21 +190,26 @@ flattens it to a few mm and scans far better than shiny or wet hair.
 The import subtracts 3 mm for the cap and flattened hair (`--cap`) and assumes the scan is upright with Y up,
 as phone AR scans are (`--up z` otherwise).
 
-## 2. Electronics (Maker-ESP32 in the sensor box on the cutter)
+## 2. Electronics (Freenove ESP32-WROVER + TB6612FNG in the sensor box on the cutter)
 
-**Final wiring:** the team's "BarBot Cutter Electronics" schematic (BarBotSchematicV3) plus Carlos's additions
-("V4": Hall sensor and a BNO055 IMU on I2C; KiCad files in [`design/schematic/`](design/schematic/)).
+**Rev 8 wiring (Dec 10 2026):** a **Freenove ESP32-WROVER** (camera ribbon removed) in the **Freenove breakout
+board**, and a **TB6612FNG** motor driver breakout ("BarBot Cutter Electronics" Rev 8). It's the same ESP32 chip as
+the earlier Maker-ESP32, so the signal pins are the same as Rev 4. Use the breakout's **inner** silkscreen row (ESP32);
+the outer row is for the ESP32-S3. The BNO055, Hall sensor and force pads are unchanged.
 The board has **no E-stop, trigger, clipper relay, vacuum relay or rolled-distance encoder** yet.
 
-| Maker-ESP32 pin | Connects to |
+| Freenove pin | Connects to |
 |-----------|-------------|
-| Motor1 output (IO13 / IO27) | N20 guard motor M1 / M2 (onboard driver) |
+| IO13 / IO27 | TB6612 AIN1 / AIN2. AO1 / AO2 → N20 guard motor M1 / M2 (100 nF across the motor). STBY and PWMA tied to 3.3 V; channel B unused |
 | IO26 / IO25 | N20 encoder C1 / C2 (encoder powered from 3.3 V) |
-| IO35 | Hall sensor OUT. VCC to **3.3 V** (not 5 V), GND. Magnet on the moving guard, sensor on a fixed part, 1–3 mm apart at the shortest length. An A1104 switch also needs 10 kΩ from OUT to 3.3 V |
-| IO36 / IO39 (/ IO34) | force pads: top / bottom (third pad optional) (FSR to 3.3 V, **33 kΩ** to GND, 100 nF to GND). IO36 / IO39 are labelled VP / VN on some boards. Thresholds: [`firmware/fsr_test/RESULTS.md`](firmware/fsr_test/RESULTS.md) |
+| IO35 | Hall sensor OUT, 10 kΩ pull-up to 3.3 V. A1104 VCC on **5V0** (100 nF to GND). Magnet on the moving guard, sensor on a fixed part, 1–3 mm apart at the shortest length |
+| IO36 (VP) / IO39 (VN) / IO34 | force pads TOUCH1 bottom left / TOUCH2 top / TOUCH3 bottom right, seen from the front (FSR to 3.3 V, **33 kΩ** to GND, 100 nF to GND). Thresholds: [`firmware/fsr_test/RESULTS.md`](firmware/fsr_test/RESULTS.md) |
 | IO21 / IO22 | BNO055 SDA / SCL (I2C address 0x28: ADR, PS0, PS1 to GND; Vin 3.3 V) |
-| IO33 / IO14 | BNO055 RST / INT: **leave RST unwired** (motor noise on it reset the IMU; the Adafruit board pulls it high). INT unused |
-| DC jack | 6 V adapter (6–16 V works; at 6 V the 12 V N20 runs at about half speed). USB alone runs the ESP32 but not the motor |
+| IO33 / IO14 | BNO055 RST / INT. The firmware drives RST high (a floating RST wire picked up motor noise on Rev 3). INT unused |
+| Power | **One 12 V adapter** (~12.6 V) into a screw-terminal barrel adapter with two leads: one to the breakout's DC jack (makes 5V0 and 3V3, 0.5 A max), one to TB6612 VM (100 µF 25 V at VM). Motor current never flows through the ESP32 board. **USB is for uploading only: unplug the 12 V while USB is in.** The firmware scales motor power by 6/12.6 (the guard moves as it did on the 6 V test setup) and caps it at 12 V on the motor |
+
+Never connect IO6–IO11 (flash) or IO16/IO17 (PSRAM). IO0/2/12/15 are boot pins: keep them empty. The breakout's pin
+LEDs flickering on unused pins is normal.
 
 The guard firmware zeroes on the Hall sensor before every length change, counts the encoder in hardware (about
 1178 counts per mm of guard travel) and always finishes moving outward, so the nut's slack never ends up in the cut

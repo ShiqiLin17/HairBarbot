@@ -10,7 +10,7 @@ roll). Where it is comes from three things (see docs/cutter-tracking.md):
 """
 
 # ---- Hardware connection
-SERIAL_PORT = "/dev/ttyUSB0"   # Maker-ESP32 over Micro USB. Mac: "/dev/cu.usbserial-XXXX", Windows: "COM3"
+SERIAL_PORT = "/dev/ttyUSB0"   # Freenove ESP32-WROVER over USB (Rev 8; unplug the 12 V first). Mac: "/dev/cu.usbserial-XXXX", Windows: "COM3"
 BAUD = 115200
 
 # ---- Guard (outer guard on the Flowbee = hair length left after cutting)

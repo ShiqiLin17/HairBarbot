@@ -1,13 +1,16 @@
 /*
-  HairBarbot handheld - firmware for the Rev 3/4 cutter board (Maker-ESP32)
-  ==========================================================================
+  HairBarbot handheld - firmware for the Rev 8 cutter board (Freenove ESP32-WROVER + TB6612FNG)
+  =============================================================================================
   The GUARD slides out of the cutter on an M4 lead screw driven by an N20 DC motor with an encoder.
   How far it sticks out sets how long the hair is left: 1/2" (12.7 mm, against the hard stop) up to
   1-3/4" (44.45 mm).
 
-  This board (schematic: "BarBot Cutter Electronics" Rev 3/4):
-    - drives the guard motor and moves the guard to a length using its encoder
-    - reads a BNO055 orientation sensor over I2C (SDA 21, SCL 22, address 0x28; RST unwired) in IMUPLUS
+  This board (schematic: "BarBot Cutter Electronics" Rev 8, Dec 10 2026): a Freenove ESP32-WROVER (camera
+  ribbon removed) in the Freenove breakout board. It's the same chip as the old Maker-ESP32, so the signal
+  pins are the Rev 4 ones; the motor driver is now a separate TB6612FNG breakout. It:
+    - drives the guard motor through the TB6612FNG (channel A; STBY and PWMA tied to 3.3 V, so the two
+      AIN pins carry direction AND speed) and moves the guard to a length using its encoder
+    - reads a BNO055 orientation sensor over I2C (SDA 21, SCL 22, address 0x28; RST on IO33, held high) in IMUPLUS
       mode (gyro + accelerometer, no magnetometer: the motor is too close). Its samples go to the
       phone 100 times a second ("IM" lines), where they're fused with the AprilTag poses.
       The sensor is read by its own task, so the motor loop never waits on I2C.
@@ -60,15 +63,19 @@
     Safety: homed and below 13.4 mm without the Hall switching = FAULT HH_NO_MAGNET; not homed, the
     stall guard faults at the hard stop (35-40% power, like HOME). Step 0 not letting go within 6 mm = FAULT.
     Prints "HH <edge counts> <edge mm>" (mm in the position before HH).
-  Rev 3 has no E-stop, no trigger, no clipper or vacuum relay, and no rolled-distance encoder.
+  Rev 3-8 have no E-stop, no trigger, no clipper or vacuum relay, and no rolled-distance encoder.
   The older stepper and roller versions of this file are in the git history.
 
   Libraries (Arduino Library Manager): NimBLE-Arduino (2.x), ESP32Encoder. The BNO055 is driven
-  directly through its registers (Wire), so no IMU library is needed. Board: "ESP32 Dev Module".
-  Build + flash from the terminal (this board's USB chip needs the slower upload speed):
-    arduino-cli compile --fqbn esp32:esp32:esp32 .
-    arduino-cli upload  --fqbn esp32:esp32:esp32:UploadSpeed=115200 -p <port> .
-  POWER: the motor needs the DC jack (12 V). USB alone runs the ESP32 only.
+  directly through its registers (Wire), so no IMU library is needed.
+  Board: "ESP32 Wrover Module" (plain "ESP32 Dev Module" works too; the PSRAM isn't used).
+  Build + flash from the terminal (if the upload fails partway, add :UploadSpeed=115200 to the fqbn):
+    arduino-cli compile --fqbn esp32:esp32:esp32wrover .
+    arduino-cli upload  --fqbn esp32:esp32:esp32wrover -p <port> .
+  POWER (Rev 8): ONE 12 V adapter (about 12.6 V unloaded) into a screw-terminal barrel adapter, with two leads:
+  one to the Freenove breakout's DC jack (it makes the 5V0 rail for the Hall sensor and the 3V3 rail, 0.5 A
+  max) and one straight to the TB6612's VM, so motor current never flows through the ESP32 board.
+  USB is for uploading only: UNPLUG THE 12 V WHILE USB IS IN. With USB alone the motor won't move.
 
   Commands: one per line, 115200 baud on USB, or written over Bluetooth. Not case-sensitive.
     Length
@@ -107,9 +114,14 @@
       IMU 1 / IMU 0    also print the IM lines on USB (off by default: USB at 115200 can't keep up with
                        them plus ST; lines that don't fit are skipped, never waited for)
     PC app (pc/app.py) commands, kept so it works with this board
-      C 1 | C 0        clipper permit lease (the PC re-sends it every loop). No clipper relay on Rev 3, so it
+      C 1 | C 0        clipper permit lease (the PC re-sends it every loop). No clipper relay (Rev 3-8), so it
                        only sets flag 128 for 150 ms. No reply (it comes too often).
-      V 1 | V 0        vacuum: no vacuum relay on Rev 3 -> ERR
+      V 1 | V 0        vacuum: no vacuum relay (Rev 3-8) -> ERR
+    Name (Bluetooth)
+      NAME <text>      the cutter's name, shown to phones when they scan (e.g. NAME Bryson's BarBot). Saved on
+                       the board. Printable ASCII, up to 20 characters; keeps its upper/lower case.
+      NAME? | NAME     print it        NAME -  back to the default HairBarbot-XXXX
+                       Answers "NAME <id> <name>" (id = HairBarbot-XXXX, never changes)
     Info
       STATUS | ?       everything in one block       HALL  Hall reading now
       HALLLOG 1|0      Hall test lines (off at start): HE on every switch edge, HR at 50 Hz
@@ -124,7 +136,7 @@
                 128 clipper permit (C 1) active, 256 phone connected, 512 motor powered,
                 1024 zeroed at the Hall trigger since the last length change,
                 2048 TRIGLEN measured (G is accepted)
-                Rev 3 has no E-stop or trigger, so 8 and 64 are always set ("not blocking", as the PC
+                Rev 3-8 have no E-stop or trigger, so 8 and 64 are always set ("not blocking", as the PC
                 app expects); 2 clipper and 4 vacuum are always 0.
     GS step hall_mV zeroed trigLen cpm hallMode backlash  (10 Hz)
        step = IDLE HOMING ZERO_IN ZERO_OUT MOVING SCAN_HOME SCAN_OUT TEST BACKOFF HH_CLEAR HH_IN
@@ -150,7 +162,8 @@
     MOVED <asked> <moved> | OK <text> | DONE | HOMED | ERR <text> | FAULT <reason> | HALL ...
 
   Bluetooth (Bluetooth Low Energy, "Nordic UART Service" layout, so phone apps like nRF Connect work):
-    name    HairBarbot-XXXX (last 4 hex digits of the chip's Bluetooth address, printed on USB at startup)
+    name    the saved NAME, else HairBarbot-XXXX (last 4 hex digits of the chip's Bluetooth address, the
+            board's fixed id; both printed on USB at startup)
     service 6E400001-B5A3-F393-E0A9-E50E24DCCA9E
     RX      6E400002-...  phone -> board: the command lines above. One or more lines per write;
                           the last line may leave out the newline.
@@ -183,19 +196,21 @@
 #include <ctype.h>
 #include <math.h>
 
-// ---------------------------------------------------------------- Pins (Rev 3/4 schematic)
-const uint8_t PIN_MOT1 = 13, PIN_MOT2 = 27;   // motor channel M0 (DIP switch on "Motor")
-const uint8_t PIN_M1A = 4, PIN_M1B = 2;       // motor channel M1: unused, held off
-const uint8_t PIN_ENCA = 26, PIN_ENCB = 25;   // motor encoder
-const uint8_t PIN_IMU_SDA = 21, PIN_IMU_SCL = 22;   // BNO055, I2C address 0x28
-// BNO055 RST: leave the wire to IO33 UNCONNECTED. Motor noise on it kept resetting the IMU during moves
-// (2026-12-08); the Adafruit board pulls RST high itself. The firmware resets the IMU with its RST_SYS
-// command over I2C instead, and leaves IO33 as an input in case the wire is still there.
+// ---------------------------------------------------------------- Pins (Rev 8 schematic: Freenove ESP32-WROVER)
+// IO numbers as on the Freenove breakout's INNER silkscreen row (the ESP32 one; the outer row is for the S3).
+// Never connect IO6-IO11 (flash) or IO16/IO17 (PSRAM on the WROVER). IO0/2/12/15 are boot straps: keep empty.
+const uint8_t PIN_MOT1 = 13, PIN_MOT2 = 27;   // TB6612 AIN1 / AIN2 (STBY and PWMA tied to 3.3 V)
+const uint8_t PIN_ENCA = 26, PIN_ENCB = 25;   // motor encoder C1 / C2 (encoder powered from 3.3 V)
+const uint8_t PIN_IMU_SDA = 21, PIN_IMU_SCL = 22;   // BNO055, I2C address 0x28 (ADR, PS0, PS1 to GND)
+// BNO055 RST is wired to IO33. A floating RST wire picked up motor noise and kept resetting the IMU during
+// moves (Rev 3, 2026-12-08), so this pin DRIVES it high (a stiff line, not a floating input). The firmware
+// still resets the IMU with its RST_SYS command over I2C.
 const uint8_t PIN_IMU_RST = 33;
 const uint8_t PIN_IMU_INT = 14;               // BNO055 INT: motion events only (no data-ready), unused
-const uint8_t PIN_HALL = 35;                  // A1104 Hall switch, 10k pull-up to 3.3 V (input-only ADC1 pin)
-// Force pads on the guard face, seen from the front: 36 bottom edge left of center, 39 top edge center,
-// 34 bottom edge right of center. This order is the order of every force list sent (EX, IM, STATUS).
+const uint8_t PIN_HALL = 35;                  // A1104 Hall switch (5V0 supply), 10k pull-up to 3.3 V (input-only ADC1 pin)
+// Force pads on the guard face, seen from the front: TOUCH1 (IO36, "VP") bottom edge left of center,
+// TOUCH2 (IO39, "VN") top edge center, TOUCH3 (IO34) bottom edge right of center. This order is the order
+// of every force list sent (EX, IM, STATUS). All three are input-only ADC1 pins.
 const uint8_t PIN_FSR[3] = {36, 39, 34};      // force sensors TOUCH1..3 (analog)
 
 // ---------------------------------------------------------------- Tunables
@@ -244,6 +259,16 @@ const long  STALL_COUNTS = 3;          //   moved less than this = stalled (or a
                                        //   moved more than this the wrong way = encoder backwards
 const unsigned long STEP_TIMEOUT_MS = 20000;  // one step powered this long = fault
 const uint32_t PWM_FREQ = 1000;      // Hz, same as the guard firmware's analogWrite (its powers were tuned at this)
+// Every motor power in this file (KP, PWM_MIN, IN_PCT, HOME_PCT, the stall checks...) was tuned with a
+// 6 V supply (Dec 2026). Rev 8 runs the TB6612 straight from the 12 V adapter (about 12.6 V), so the duty
+// is scaled by TUNED_V / SUPPLY_V: "100 %" still means about 6 V on the 12 V N20, and the guard moves as it
+// was tested. Raising MOTOR_SCALE makes the guard faster (up to about 2x) but needs the powers re-tuned,
+// and the homing creep and stall checks re-tested, first.
+const float SUPPLY_V = 12.6f;          // the adapter's voltage at VM
+const float TUNED_V = 6.0f;            // the supply the motor powers were tuned with
+const float MOTOR_SCALE = TUNED_V / SUPPLY_V;
+// Hard cap on the duty, whatever MOTOR_SCALE says: 242/255 of 12.6 V = 12 V, the N20's rating.
+const uint32_t MAX_DUTY = 242;
 const uint8_t PWM_BITS = 8;
 const unsigned long STATUS_MS = 20, EXTRA_MS = 100, CONTROL_MS = 5;
 
@@ -346,7 +371,9 @@ QueueHandle_t bleQueue;                // lines from the phone, CMD_LEN bytes ea
 volatile bool bleConnected = false;
 volatile bool bleStopRequested = false;   // "S" from the phone: handled before anything queued
 volatile uint16_t bleConnHandle = 0;
-char bleName[20];
+const size_t BLE_NAME_MAX = 20;            // the name goes in the scan response (29 bytes of room)
+char bleID[16];                        // HairBarbot-XXXX: fixed, from the chip's Bluetooth address
+char bleName[BLE_NAME_MAX + 1];            // what phones see: the saved NAME, else bleID
 
 // ---------------------------------------------------------------- Helpers
 long counts() { return ENC_DIR * (long)encoder.getCount(); }
@@ -428,15 +455,16 @@ void setMotor(float power) {
   if (power < 0 && hallLimitOn()) power = 0;          // Hall inner limit
   pwmNow = power;
   braking = false;
-  float p = power * MOTOR_DIR;
+  float p = power * MOTOR_DIR * MOTOR_SCALE;       // see MOTOR_SCALE: tuned at 6 V, run from 12.6 V
   uint32_t duty = (uint32_t)(fabsf(p) / 100.0f * ((1 << PWM_BITS) - 1) + 0.5f);
-  if (fabsf(p) >= 100.0f) duty = 1 << PWM_BITS;     // 100 % = fully on (255/256 would still switch)
+  if (duty > MAX_DUTY) duty = MAX_DUTY;             // never more than 12 V on the motor
+  // TB6612 with PWMA held high: IN1 = PWM, IN2 = low -> drive / coast, and the other way round.
   if (p > 0)      { ledcWrite(PIN_MOT1, duty); ledcWrite(PIN_MOT2, 0); }
   else if (p < 0) { ledcWrite(PIN_MOT1, 0);    ledcWrite(PIN_MOT2, duty); }
   else            { ledcWrite(PIN_MOT1, 0);    ledcWrite(PIN_MOT2, 0); }
 }
 
-// Both inputs high = brake, for SETTLE_MS (the control tick waits, then lets the motor coast).
+// Both inputs high = brake (TB6612: short brake), for SETTLE_MS (the control tick waits, then lets the motor coast).
 void brakeNow() {
   pwmNow = 0;
   braking = true;
@@ -669,7 +697,7 @@ void finishScan() {
   if (fabsf(range) < MIN_HALL_RANGE_MV) {
     gcfg.hallCal = false;
     saveGuard();
-    replyf("ERR Hall: home %.0f mV vs far %.0f mV, no magnet seen. Check the wiring (IO35, 3.3V, GND, pull-up), "
+    replyf("ERR Hall: home %.0f mV vs far %.0f mV, no magnet seen. Check the wiring (IO35, 3.3V pull-up, 5V, GND), "
            "the magnet side facing the sensor", home, far);
     finishJob();
     return;
@@ -967,7 +995,7 @@ bool startZeroHome(Job j) {
   if (state == ST_FAULT) { reply("ERR fault: send R to clear it first"); return false; }
   if (manualHoming) { reply("ERR finish manual homing first (H 1 or H 0)"); return false; }
   if (busy()) { reply("ERR busy"); return false; }
-  if (hallLevel < 0) { reply("ERR the Hall reading is in between: check IO35, 3.3V and GND"); return false; }
+  if (hallLevel < 0) { reply("ERR the Hall reading is in between: check IO35, its 3.3V pull-up and GND"); return false; }
   if (!liftedNow()) { reply("ERR lift the cutter off the head first (homing runs the guard in to its shortest)"); return false; }
   float from = lengthMm();
   planLen = 0;
@@ -1297,7 +1325,8 @@ void pollImu() {
 }
 
 void startImuTask() {
-  pinMode(PIN_IMU_RST, INPUT);                       // not driven (see PIN_IMU_RST)
+  pinMode(PIN_IMU_RST, OUTPUT);                      // held high: a stiff line motor noise can't pull low
+  digitalWrite(PIN_IMU_RST, HIGH);
   pinMode(PIN_IMU_INT, INPUT);
   imuQueue = xQueueCreate(32, sizeof(ImuSample));
   imuMsgQueue = xQueueCreate(8, 96);
@@ -1345,7 +1374,9 @@ void setupBluetooth() {
   bleQueue = xQueueCreate(16, CMD_LEN);
   uint8_t mac[6];
   esp_read_mac(mac, ESP_MAC_BT);
-  snprintf(bleName, sizeof(bleName), "HairBarbot-%02X%02X", mac[4], mac[5]);
+  snprintf(bleID, sizeof(bleID), "HairBarbot-%02X%02X", mac[4], mac[5]);
+  String saved = prefs.getString("name", "");
+  if (!cleanName(saved.c_str(), bleName)) strlcpy(bleName, bleID, sizeof(bleName));
 
   NimBLEDevice::init(bleName);
   bleServer = NimBLEDevice::createServer();
@@ -1363,9 +1394,52 @@ void setupBluetooth() {
   adv->setName(bleName);
   adv->start();
 
-  char buf[48];
-  snprintf(buf, sizeof(buf), "Bluetooth name: %s", bleName);
+  char buf[64];
+  snprintf(buf, sizeof(buf), "Bluetooth name: %s (id %s)", bleName, bleID);
   reply(buf);
+}
+
+// A name phones can show: printable ASCII only, spaces trimmed, at most BLE_NAME_MAX characters.
+// out must hold BLE_NAME_MAX + 1. False if nothing usable is left.
+bool cleanName(const char* in, char* out) {
+  size_t n = 0;
+  while (*in == ' ') in++;
+  for (; *in && n < BLE_NAME_MAX; in++) {
+    unsigned char c = (unsigned char)*in;
+    if (c >= 0x20 && c < 0x7F) out[n++] = (char)c;
+  }
+  while (n > 0 && out[n - 1] == ' ') n--;
+  out[n] = 0;
+  return n > 0;
+}
+
+// Uses bleName from now on: the device name and the advertisement (restarted if it was running).
+void applyBleName() {
+  NimBLEDevice::setDeviceName(bleName);
+  NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+  bool was = adv->isAdvertising();
+  if (was) adv->stop();
+  adv->setName(bleName);
+  if (was) adv->start();
+}
+
+// NAME <text> | NAME? | NAME | NAME -   (text keeps its case; see the command list)
+void handleName(const char* arg) {
+  while (*arg == ' ') arg++;
+  if (*arg == '?') arg++;
+  while (*arg == ' ') arg++;
+  if (strcmp(arg, "-") == 0) {
+    prefs.remove("name");
+    strlcpy(bleName, bleID, sizeof(bleName));
+    applyBleName();
+  } else if (*arg) {
+    char clean[BLE_NAME_MAX + 1];
+    if (!cleanName(arg, clean)) { reply("ERR name: printable letters, up to 20"); return; }
+    strlcpy(bleName, clean, sizeof(bleName));
+    prefs.putString("name", bleName);
+    applyBleName();
+  }
+  replyf("NAME %s %s", bleID, bleName);
 }
 
 // ---------------------------------------------------------------- Commands (USB and Bluetooth)
@@ -1414,6 +1488,14 @@ bool isWord(const char* cmd, const char* a, const char* b) {
 }
 
 void handleLine(char* line) {
+  {                                                 // NAME keeps its case: handled before upper-casing
+    const char* t = line;
+    while (*t == ' ') t++;
+    if (strncasecmp(t, "NAME", 4) == 0 && (t[4] == 0 || t[4] == ' ' || t[4] == '?')) {
+      handleName(t + 4);
+      return;
+    }
+  }
   for (char* p = line; *p; p++) *p = toupper((unsigned char)*p);
   char* cmd = line;
   while (*cmd == ' ') cmd++;
@@ -1697,6 +1779,7 @@ void handleLine(char* line) {
   if (isWord(cmd, "STREAM", nullptr)) { reply("OK (always streaming)"); return; }
   if (isWord(cmd, "HELP", nullptr)) {
     reply("Length: L <mm> | <mm> | LI 1 1/4 | G <mm> | HOME | HOME STOP | ZERO | MOVE <mm> | STOP | R");
+    reply("Name: NAME <text> (shown to phones) | NAME? | NAME - (default)");
     reply("Manual homing: H M, J <mm>, H 1 (H 0 cancels)    Old Hall home: HH | HHZERO <mm>/AUTO/0");
     reply("Setup: K/CPM <counts/mm> | BACKLASH <mm> | HALLMODE 0/1 | HALLCAL | TRIGLEN <mm> (after HOME)/AUTO");
     reply("Motor/IMU: D <pwr> <ms> | I | IC | IC 0 | IMU 1/0    Info: STATUS (?) | HALL | HALLLOG 1/0");
@@ -1770,8 +1853,6 @@ void setup() {
   ledcAttach(PIN_MOT1, PWM_FREQ, PWM_BITS);
   ledcAttach(PIN_MOT2, PWM_FREQ, PWM_BITS);
   setMotor(0);
-  pinMode(PIN_M1A, OUTPUT); digitalWrite(PIN_M1A, LOW);
-  pinMode(PIN_M1B, OUTPUT); digitalWrite(PIN_M1B, LOW);
 
   Serial.setTxBufferSize(1024);                      // must come before begin()
   Serial.begin(115200);

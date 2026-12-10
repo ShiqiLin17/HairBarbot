@@ -6,6 +6,7 @@
 //  people whose heads are saved.
 //
 
+import HaircutControl
 import SwiftUI
 
 /// Screens pushed from Home.
@@ -14,6 +15,8 @@ enum Route: Hashable {
     case chooseStyle(person: String)
     case ready(person: String, plan: HaircutPlan)
     case cutting(person: String, plan: HaircutPlan, practice: Bool)
+    case lineUp(person: String)
+    case cutterSetup
 }
 
 /// Opens the scan flow, optionally for someone already saved (rescan).
@@ -64,6 +67,10 @@ struct HomeView: View {
                     ReadyScreen(person: person, plan: plan, path: $path)
                 case .cutting(let person, let plan, let practice):
                     CuttingScreen(person: person, plan: plan, practice: practice, path: $path)
+                case .lineUp(let person):
+                    LineUpScreen(person: person)
+                case .cutterSetup:
+                    CutterSetupScreen()
                 }
             }
         }

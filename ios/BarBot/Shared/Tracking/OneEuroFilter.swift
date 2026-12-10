@@ -1,6 +1,6 @@
 //
 //  OneEuroFilter.swift
-//  BarBot
+//  BarBot / HairBarbot (shared)
 //
 //  The "One Euro" smoothing filter (Casiez, Roussel & Vogel, CHI 2012), for a pose
 //  (position + rotation).

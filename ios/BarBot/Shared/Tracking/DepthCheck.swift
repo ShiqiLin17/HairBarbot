@@ -1,6 +1,6 @@
 //
 //  DepthCheck.swift
-//  BarBot
+//  BarBot / HairBarbot (shared)
 //
 //  Live depth check: during face tracking, ARKit also delivers the front 3D
 //  camera's real depth picture (about 15 times per second). This turns that

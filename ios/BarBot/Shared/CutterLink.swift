@@ -11,6 +11,10 @@
 //  step, Hall sensor, settings) 10 times a second, "EVT ..." as a length change goes along, and
 //  "IM ..." (raw IMU samples, ~100 a second) for the Cutter Track fusion.
 //
+//  The cutter's name: "NAME <text>" saves a name on the board (shown when phones scan),
+//  "NAME?" asks for it. The board answers "NAME <id> <name>" (id = HairBarbot-XXXX, fixed).
+//  The phone also keeps the name per cutter, because iOS shows a cached name for a while.
+//
 
 import CoreBluetooth
 import Foundation
@@ -55,6 +59,8 @@ struct CutterStatus {
     var motorPowered: Bool { flags & 512 != 0 }
     /// Zeroed at the Hall trigger since the last length change.
     var zeroed: Bool { flags & 1024 != 0 }
+    /// The zero length has been measured with calipers (TRIGLEN). Until then the board refuses "G".
+    var zeroMeasured: Bool { flags & 2048 != 0 }
     var isBusy: Bool { state == 1 }
 
     /// Device angles in degrees (yaw around Z, pitch, roll), from the quaternion.
@@ -101,12 +107,53 @@ struct CutterGuardStatus {
         (hallMillivolts, zeroed, triggerLengthMm) = (mv, z == 1, trig)
         (countsPerMm, hallMode, backlashMm) = (cpm, hall == 1, backlash)
     }
+
+    /// The shortest length the board will set (its shortestMm()): in Hall mode the zero + 0.5 mm,
+    /// and never nearer the 12.7 mm hard stop than 13.2 mm.
+    var shortestMm: Double {
+        let softMin = 12.7 + 0.5
+        return hallMode ? max(softMin, triggerLengthMm + 0.5) : softMin
+    }
+}
+
+/// Board messages that change what the app should do (parsed from "EVT ...", "ERR ...", "FAULT ...").
+enum CutterEvent: Equatable {
+    /// Powered up: ask the user, lift the cutter off the head, then send HOME.
+    case needHome
+    /// The Hall sensor saw the magnet where the encoder says it shouldn't: lift and HOME again.
+    case rehome
+    /// Homing finished (guard at its zero).
+    case homed
+    /// A length change finished, at this length (mm).
+    case moveDone(Double)
+    case fault(String)
+    case error(String)
+
+    init?(line: String) {
+        let p = line.split(separator: " ")
+        guard let head = p.first else { return nil }
+        let rest = p.dropFirst().joined(separator: " ")
+        switch head {
+        case "EVT":
+            guard p.count >= 2 else { return nil }
+            switch p[1] {
+            case "NEED_HOME": self = .needHome
+            case "REHOME": self = .rehome
+            case "HOME", "ZEROED", "HHOME": self = .homed
+            case "DONE": self = .moveDone(p.count >= 3 ? Double(p[2]) ?? 0 : 0)
+            default: return nil
+            }
+        case "FAULT": self = .fault(rest)
+        case "ERR": self = .error(rest)
+        default: return nil
+        }
+    }
 }
 
 /// One "IM t_us qw qx qy qz ax ay az lx ly lz gx gy gz cal [f1 f2 f3]" line: a raw BNO055 sample
 /// (~100 a second), with the phone time it arrived. Units are the chip's raw integers:
 /// quaternion 16384 = 1, acceleration cm/s², turn rate 16 = 1 °/s. Newer firmware adds the three
-/// force pads (raw 0..4095, same order as EX: IO36 bottom left, IO39 top, IO34 bottom right).
+/// force pads (raw 0..4095, same order as EX: TOUCH1 bottom left, TOUCH2 top, TOUCH3 bottom right; Rev 8 IO36, IO39, IO34).
 struct CutterIMULine {
     var boardMicros: Int64
     var q: [Int]           // w, x, y, z
@@ -157,6 +204,8 @@ final class CutterLink: NSObject {
         let id: UUID
         var name: String
         var rssi: Int
+        /// The board's fixed id ("HairBarbot-3F2A"), when known: shown under a custom name.
+        var boardID: String?
     }
 
     // MARK: What the screens read
@@ -164,7 +213,17 @@ final class CutterLink: NSObject {
     private(set) var phase: Phase = .idle
     private(set) var found: [FoundCutter] = []
     private(set) var connectedName: String?
+    /// The connected cutter (its iOS identifier).
+    private(set) var connectedID: UUID?
+    /// The connected board's fixed id ("HairBarbot-3F2A"), from its NAME reply.
+    private(set) var boardID: String?
     private(set) var status: CutterStatus?
+    /// `ProcessInfo.systemUptime` of the newest ST line (the ARFrame clock), for "is the link alive".
+    private(set) var statusUptime: TimeInterval?
+    /// The newest board event, with a counter so screens can react to each one once.
+    private(set) var lastEvent: (count: Int, event: CutterEvent)?
+    /// The board asked to be homed (power-up or EVT REHOME) and hasn't been yet.
+    private(set) var needsHome = false
     private(set) var extra: CutterExtra?
     private(set) var guardStatus: CutterGuardStatus?
     /// The newest guard line ("EVT ...", "MOVED ...", "DONE", "HOMED", "OK ...", "ERR ...", "FAULT ...")
@@ -205,6 +264,10 @@ final class CutterLink: NSObject {
     @ObservationIgnored private var imuShownAt = Date.distantPast
 
     private static let lastCutterKey = "CutterLink.lastCutter"
+    private static let namesKey = "CutterLink.names"
+    private static let boardIDsKey = "CutterLink.boardIDs"
+    /// Longest name the board accepts (bytes; it goes in the Bluetooth scan response).
+    static let maxNameLength = 20
 
     override init() {
         super.init()
@@ -232,7 +295,7 @@ final class CutterLink: NSObject {
         userDisconnected = false
         cutter = p
         p.delegate = self
-        connectedName = p.name
+        connectedName = savedName(for: id) ?? p.name
         phase = .connecting
         central.connect(p)
     }
@@ -248,6 +311,88 @@ final class CutterLink: NSObject {
         guard let cutter, let rx, phase == .connected else { return }
         cutter.writeValue(Data((line + "\n").utf8), for: rx, type: .withoutResponse)
         addToLog("> " + line)
+    }
+
+    /// Sets the guard length (mm) with "G": for programs that re-send often. The board acts only on
+    /// a change of 0.5 mm or more from its target, and only once homed with its zero measured.
+    func setGuard(_ mm: Double) {
+        send(String(format: "G %.2f", mm))
+    }
+
+    // MARK: The cutter's name
+
+    /// The name saved on this phone for a cutter (nil = never named here).
+    func savedName(for id: UUID) -> String? {
+        (UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String])?[id.uuidString]
+    }
+
+    /// The name to show for a cutter: the one saved here, else what it advertises.
+    func displayName(for id: UUID, advertised: String?) -> String {
+        savedName(for: id) ?? advertised ?? "HairBarbot"
+    }
+
+    /// The connected cutter still has the board's default name and hasn't been named on this phone.
+    var connectedHasDefaultName: Bool {
+        guard let id = connectedID, phase == .connected else { return false }
+        return savedName(for: id) == nil && (connectedName ?? "").hasPrefix("HairBarbot-")
+    }
+
+    /// Makes a name the board accepts: printable ASCII (curly apostrophes straightened), trimmed,
+    /// at most `maxNameLength` bytes. Empty = not a usable name.
+    static func cleanName(_ text: String) -> String {
+        let straight = text.replacingOccurrences(of: "\u{2019}", with: "'").replacingOccurrences(of: "\u{2018}", with: "'")
+        let ascii = String(straight.unicodeScalars.filter { $0.value >= 0x20 && $0.value < 0x7F }.map(Character.init))
+        return String(ascii.trimmingCharacters(in: .whitespaces).prefix(maxNameLength))
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// Renames the connected cutter: on the board (other phones see it too) and on this phone.
+    /// - Returns: the name used, or nil if it wasn't usable or no cutter is connected.
+    @discardableResult
+    func rename(_ text: String) -> String? {
+        let name = Self.cleanName(text)
+        guard !name.isEmpty, name != "-", let id = connectedID, phase == .connected else { return nil }
+        var names = (UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String]) ?? [:]
+        names[id.uuidString] = name
+        UserDefaults.standard.set(names, forKey: Self.namesKey)
+        connectedName = name
+        send("NAME " + name)
+        return name
+    }
+
+    /// Goes back to the board's default name (HairBarbot-XXXX).
+    func resetName() {
+        guard let id = connectedID, phase == .connected else { return }
+        var names = (UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String]) ?? [:]
+        names[id.uuidString] = nil
+        UserDefaults.standard.set(names, forKey: Self.namesKey)
+        send("NAME -")
+        connectedName = boardID ?? connectedName
+    }
+
+    private func savedBoardID(for id: UUID) -> String? {
+        (UserDefaults.standard.dictionary(forKey: Self.boardIDsKey) as? [String: String])?[id.uuidString]
+    }
+
+    /// "NAME <id> <name>": the board's fixed id and its saved name.
+    private func handleName(_ line: String) {
+        let p = line.split(separator: " ", maxSplits: 2)
+        guard p.count >= 2, p[0] == "NAME" else { return }
+        let id = String(p[1])
+        let name = p.count == 3 ? String(p[2]) : id
+        boardID = id
+        if let cid = connectedID {
+            var ids = (UserDefaults.standard.dictionary(forKey: Self.boardIDsKey) as? [String: String]) ?? [:]
+            ids[cid.uuidString] = id
+            UserDefaults.standard.set(ids, forKey: Self.boardIDsKey)
+            // Named on another phone: take the board's name, unless this phone has its own.
+            if savedName(for: cid) == nil, name != id {
+                var names = (UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String]) ?? [:]
+                names[cid.uuidString] = name
+                UserDefaults.standard.set(names, forKey: Self.namesKey)
+            }
+            connectedName = savedName(for: cid) ?? name
+        }
     }
 
     /// STOP: the board turns the motor off and goes to FAULT.
@@ -288,7 +433,9 @@ final class CutterLink: NSObject {
 
     private func handle(_ line: String) {
         if let s = CutterStatus(line: line) {
+            if s.homed && !(status?.homed ?? false) { needsHome = false }
             status = s
+            statusUptime = ProcessInfo.processInfo.systemUptime
             countStatus()
             return
         }
@@ -302,6 +449,15 @@ final class CutterLink: NSObject {
         }
         addToLog(line)
         lastReply = ((lastReply?.count ?? 0) + 1, line)
+        if line.hasPrefix("NAME ") { handleName(line) }
+        if let event = CutterEvent(line: line) {
+            switch event {
+            case .needHome, .rehome: needsHome = true
+            case .homed: needsHome = false
+            default: break
+            }
+            lastEvent = ((lastEvent?.count ?? 0) + 1, event)
+        }
         if line.hasPrefix("FAULT") {
             lastFault = String(line.dropFirst(6))
             if let sent = stopSentAt {
@@ -348,10 +504,13 @@ final class CutterLink: NSObject {
 
     private func linkReady(_ peripheral: CBPeripheral) {
         phase = .connected
-        connectedName = peripheral.name
+        connectedID = peripheral.identifier
+        boardID = savedBoardID(for: peripheral.identifier)
+        connectedName = savedName(for: peripheral.identifier) ?? peripheral.name
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Self.lastCutterKey)
         resetLinkCheck()
-        addToLog("Connected to \(peripheral.name ?? "cutter")")
+        addToLog("Connected to \(connectedName ?? "cutter")")
+        send("NAME?")
         rssiTimer?.invalidate()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.cutter?.readRSSI() }
@@ -365,6 +524,7 @@ final class CutterLink: NSObject {
         rssiTimer = nil
         rx = nil
         status = nil
+        statusUptime = nil
         extra = nil
         guardStatus = nil
         lastReply = nil
@@ -383,7 +543,7 @@ final class CutterLink: NSObject {
         peripherals[id] = p
         cutter = p
         p.delegate = self
-        connectedName = p.name
+        connectedName = savedName(for: id) ?? p.name
         phase = .connecting
         central.connect(p)
     }
@@ -412,12 +572,15 @@ extension CutterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
         let advName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
         MainActor.assumeIsolated {
             peripherals[peripheral.identifier] = peripheral
-            let name = advName ?? peripheral.name ?? "HairBarbot"
-            if let i = found.firstIndex(where: { $0.id == peripheral.identifier }) {
+            let id = peripheral.identifier
+            let name = displayName(for: id, advertised: advName ?? peripheral.name)
+            let board = savedBoardID(for: id) ?? ((advName ?? "").hasPrefix("HairBarbot-") ? advName : nil)
+            if let i = found.firstIndex(where: { $0.id == id }) {
                 found[i].name = name
                 found[i].rssi = RSSI.intValue
+                found[i].boardID = board
             } else {
-                found.append(FoundCutter(id: peripheral.identifier, name: name, rssi: RSSI.intValue))
+                found.append(FoundCutter(id: id, name: name, rssi: RSSI.intValue, boardID: board))
             }
         }
     }
@@ -445,6 +608,8 @@ extension CutterLink: CBCentralManagerDelegate, CBPeripheralDelegate {
                 addToLog("Disconnected")
                 cutter = nil
                 connectedName = nil
+                connectedID = nil
+                boardID = nil
                 phase = .idle
             } else {
                 // Dropped (out of range, board reset): keep trying until it's back.

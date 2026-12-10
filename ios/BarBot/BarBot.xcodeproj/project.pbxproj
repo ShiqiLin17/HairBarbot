@@ -18,6 +18,9 @@
 		5C00000000000000000E0009 /* StandardCyborgUI in Embed Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000E0013 /* StandardCyborgUI */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		5C00000000000000000F0001 /* AprilTagC in Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000F0002 /* AprilTagC */; };
 		5C00000000000000000F0004 /* CutterFusion in Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000F0005 /* CutterFusion */; };
+		5C00000000000000000F0101 /* AprilTagC in Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000F0102 /* AprilTagC */; };
+		5C00000000000000000F0103 /* CutterFusion in Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000F0104 /* CutterFusion */; };
+		5C00000000000000000F0105 /* HaircutControl in Frameworks */ = {isa = PBXBuildFile; productRef = 5C00000000000000000F0106 /* HaircutControl */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -78,6 +81,9 @@
 			files = (
 				5C00000000000000000E0006 /* StandardCyborgFusion in Frameworks */,
 				5C00000000000000000E0007 /* StandardCyborgUI in Frameworks */,
+				5C00000000000000000F0101 /* AprilTagC in Frameworks */,
+				5C00000000000000000F0103 /* CutterFusion in Frameworks */,
+				5C00000000000000000F0105 /* HaircutControl in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -147,6 +153,9 @@
 			packageProductDependencies = (
 				5C00000000000000000E0012 /* StandardCyborgFusion */,
 				5C00000000000000000E0013 /* StandardCyborgUI */,
+				5C00000000000000000F0102 /* AprilTagC */,
+				5C00000000000000000F0104 /* CutterFusion */,
+				5C00000000000000000F0106 /* HaircutControl */,
 			);
 			productName = HairBarbot;
 			productReference = 5C00000000000000000E0001 /* HairBarbot.app */;
@@ -604,6 +613,21 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 5C00000000000000000F0006 /* XCLocalSwiftPackageReference "../CutterFusion" */;
 			productName = CutterFusion;
+		};
+		5C00000000000000000F0102 /* AprilTagC */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5C00000000000000000F0003 /* XCLocalSwiftPackageReference "../Vendor/AprilTag" */;
+			productName = AprilTagC;
+		};
+		5C00000000000000000F0104 /* CutterFusion */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5C00000000000000000F0006 /* XCLocalSwiftPackageReference "../CutterFusion" */;
+			productName = CutterFusion;
+		};
+		5C00000000000000000F0106 /* HaircutControl */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 5C00000000000000000F0006 /* XCLocalSwiftPackageReference "../CutterFusion" */;
+			productName = HaircutControl;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

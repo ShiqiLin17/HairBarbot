@@ -1,6 +1,6 @@
 //
 //  CutterGeometry.swift
-//  BarBot
+//  BarBot / HairBarbot (shared)
 //
 //  Where the AprilTags and the guard are on the cutter, from the CAD assembly
 //  (Complete_Hairbarbot_Cutter_CAD_Assembly.step, read with OpenCascade on 2026-12-06).
@@ -49,7 +49,7 @@ nonisolated enum CutterGeometry {
 
     /// One force pad (FSR) on the guard's contact face.
     nonisolated struct ForcePad: Sendable {
-        /// Index in the force lists the cutter sends (EX, IM): 0 = IO36, 1 = IO39, 2 = IO34.
+        /// Index in the force lists the cutter sends (EX, IM): 0 = TOUCH1 (bottom left), 1 = TOUCH2 (top), 2 = TOUCH3 (bottom right).
         let index: Int
         let pin: Int
         let name: String

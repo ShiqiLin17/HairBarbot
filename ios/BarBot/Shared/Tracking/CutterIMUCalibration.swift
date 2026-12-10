@@ -1,6 +1,6 @@
 //
 //  CutterIMUCalibration.swift
-//  BarBot
+//  BarBot / HairBarbot (shared)
 //
 //  "Calibrate IMU" in the Cutter Track tab. Two steps, both with the tags in view:
 //    1. Rest poses: hold the cutter still in 8 different orientations (≥ 30° apart, about more

@@ -12,13 +12,17 @@ import SwiftUI
 struct HairBarbotApp: App {
     /// Saved heads (one per person), shared by every screen.
     @State private var heads = HeadStore()
-    @State private var cutter = CutterConnection()
+    /// The cutter over Bluetooth (reconnects to the last one by itself).
+    @State private var link = CutterLink()
+    /// Head and cutter tracking (front camera + the cutter's sensors), started by the screens that need it.
+    @State private var tracker = CutterTracker()
 
     var body: some Scene {
         WindowGroup {
             HomeView()
                 .environment(heads)
-                .environment(cutter)
+                .environment(link)
+                .environment(tracker)
         }
     }
 }

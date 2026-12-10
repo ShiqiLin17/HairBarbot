@@ -1,6 +1,6 @@
 //
 //  ForceContact.swift
-//  BarBot
+//  BarBot / HairBarbot (shared)
 //
 //  Turns the three raw force-pad readings into "pressed or not" per pad, for the contact update in
 //  CutterFusion (each pressed pad = that point of the guard is on the scalp).

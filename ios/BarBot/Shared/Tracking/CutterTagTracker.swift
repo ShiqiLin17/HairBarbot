@@ -1,6 +1,6 @@
 //
 //  CutterTagTracker.swift
-//  BarBot
+//  BarBot / HairBarbot (shared)
 //
 //  Finds the cutter's AprilTags in ARKit's front camera picture and solves the cutter pose,
 //  in the background. Like DepthChecker: one picture at a time, and pictures that arrive
