@@ -1,16 +1,16 @@
 /*
-  HairBarbot handheld - firmware for the Rev 8 cutter board (Freenove ESP32-WROVER + TB6612FNG)
+  HairBarbot handheld - firmware for the Rev 8 cutter board (Freenove ESP32-WROOM + TB6612FNG)
   =============================================================================================
   The GUARD slides out of the cutter on an M4 lead screw driven by an N20 DC motor with an encoder.
   How far it sticks out sets how long the hair is left: 1/2" (12.7 mm, against the hard stop) up to
   1-3/4" (44.45 mm).
 
-  This board (schematic: "BarBot Cutter Electronics" Rev 8, Dec 10 2026): a Freenove ESP32-WROVER (camera
-  ribbon removed) in the Freenove breakout board. It's the same chip as the old Maker-ESP32, so the signal
+  This board (schematic: "BarBot Cutter Electronics" Rev 8, Dec 10 2026): a Freenove ESP32-WROOM board
+  in the Freenove breakout board. It's the same chip as the old Maker-ESP32, so the signal
   pins are the Rev 4 ones; the motor driver is now a separate TB6612FNG breakout. It:
     - drives the guard motor through the TB6612FNG (channel A; STBY and PWMA tied to 3.3 V, so the two
       AIN pins carry direction AND speed) and moves the guard to a length using its encoder
-    - reads a BNO055 orientation sensor over I2C (SDA 21, SCL 22, address 0x28; RST on IO33, held high) in IMUPLUS
+    - reads a BNO055 orientation sensor over I2C (SDA IO14, SCL IO33, address 0x28; RST and INT left unwired) in IMUPLUS
       mode (gyro + accelerometer, no magnetometer: the motor is too close). Its samples go to the
       phone 100 times a second ("IM" lines), where they're fused with the AprilTag poses.
       The sensor is read by its own task, so the motor loop never waits on I2C.
@@ -196,17 +196,19 @@
 #include <ctype.h>
 #include <math.h>
 
-// ---------------------------------------------------------------- Pins (Rev 8 schematic: Freenove ESP32-WROVER)
+// ---------------------------------------------------------------- Pins (Rev 8 schematic: Freenove ESP32-WROOM)
 // IO numbers as on the Freenove breakout's INNER silkscreen row (the ESP32 one; the outer row is for the S3).
-// Never connect IO6-IO11 (flash) or IO16/IO17 (PSRAM on the WROVER). IO0/2/12/15 are boot straps: keep empty.
+// Never connect IO6-IO11 (flash) or IO16/IO17 (PSRAM pins on WROVER modules). IO0/2/12/15 are boot straps: keep empty.
 const uint8_t PIN_MOT1 = 13, PIN_MOT2 = 27;   // TB6612 AIN1 / AIN2 (STBY and PWMA tied to 3.3 V)
 const uint8_t PIN_ENCA = 26, PIN_ENCB = 25;   // motor encoder C1 / C2 (encoder powered from 3.3 V)
-const uint8_t PIN_IMU_SDA = 21, PIN_IMU_SCL = 22;   // BNO055, I2C address 0x28 (ADR, PS0, PS1 to GND)
-// BNO055 RST is wired to IO33. A floating RST wire picked up motor noise and kept resetting the IMU during
-// moves (Rev 3, 2026-12-08), so this pin DRIVES it high (a stiff line, not a floating input). The firmware
-// still resets the IMU with its RST_SYS command over I2C.
-const uint8_t PIN_IMU_RST = 33;
-const uint8_t PIN_IMU_INT = 14;               // BNO055 INT: motion events only (no data-ready), unused
+// BNO055 I2C on IO14 / IO33 (Dec 10 2026): the team keeps wiring on the breakout's left side, so not the
+// usual IO21/IO22. Any ESP32 pin can carry I2C. IO12 is avoided (boot strap: a pull-up there breaks booting);
+// IO32 was planned for SDA, but on the current board it's held to GND (~3-5 kOhm, cause not found), so SDA
+// moved to IO14 (it toggles briefly at boot, harmless for I2C).
+const uint8_t PIN_IMU_SDA = 14, PIN_IMU_SCL = 33;   // BNO055, I2C address 0x28 (ADR, PS0, PS1 to GND)
+// BNO055 RST and INT are left UNWIRED. A RST wire picked up motor noise and kept resetting the IMU during
+// moves (2026-12-08); the Adafruit board pulls RST high itself, and the firmware resets the IMU with its
+// RST_SYS command over I2C. INT only gives motion events, which we don't use. IO33 and IO14 stay free.
 const uint8_t PIN_HALL = 35;                  // A1104 Hall switch (5V0 supply), 10k pull-up to 3.3 V (input-only ADC1 pin)
 // Force pads on the guard face, seen from the front: TOUCH1 (IO36, "VP") bottom edge left of center,
 // TOUCH2 (IO39, "VN") top edge center, TOUCH3 (IO34) bottom edge right of center. This order is the order
@@ -1145,7 +1147,7 @@ bool bnoSetMode(uint8_t mode) {
   return ok;
 }
 
-// Reset (by command over I2C, see PIN_IMU_RST), then set up: IMUPLUS, external crystal, saved
+// Reset (by command over I2C; RST is unwired), then set up: IMUPLUS, external crystal, saved
 // calibration. Takes ~0.7-1 s.
 bool bnoStart() {
   bnoWrite(BNO_PAGE_ID, 0);
@@ -1156,7 +1158,7 @@ bool bnoStart() {
     if (!bnoRead(BNO_CHIP_ID, &id, 1)) id = 0;
   }
   if (id != 0xA0) {
-    if (!imuStartQuiet) imuMsg("ERR IMU not found on I2C (0x28). Check power/SDA 21/SCL 22; retrying every 2 s");
+    if (!imuStartQuiet) imuMsg("ERR IMU not found on I2C (0x28). Check power/SDA 14/SCL 33; retrying every 2 s");
     return false;
   }
   vTaskDelay(pdMS_TO_TICKS(50));                     // answers its ID before it's ready for setup
@@ -1325,9 +1327,6 @@ void pollImu() {
 }
 
 void startImuTask() {
-  pinMode(PIN_IMU_RST, OUTPUT);                      // held high: a stiff line motor noise can't pull low
-  digitalWrite(PIN_IMU_RST, HIGH);
-  pinMode(PIN_IMU_INT, INPUT);
   imuQueue = xQueueCreate(32, sizeof(ImuSample));
   imuMsgQueue = xQueueCreate(8, 96);
   // Same core as loop() (core 1), one priority above it so the 5 ms reads stay regular. It sleeps

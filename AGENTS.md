@@ -12,7 +12,7 @@ Start with [README.md](README.md) for how the hardware, PC controller and iPhone
 - **`ios/BarBot/` is the developer test app.** Don't apply the brand style there unless you're asked to.
 
 ## Hardware
-- **Board, Rev 8 (Dec 10 2026):** a **Freenove ESP32-WROVER** (camera ribbon removed) in the **Freenove breakout**
+- **Board, Rev 8 (Dec 10 2026):** a **Freenove ESP32-WROOM** board in the **Freenove breakout**
   + a **TB6612FNG** breakout for the guard motor (channel A; STBY and PWMA tied to 3.3 V). It's the same chip as the
   old Maker-ESP32, so the signal pins are the Rev 4 ones. One 12 V adapter (~12.6 V) splits at a screw-terminal
   barrel adapter: one lead to the breakout's DC jack (5V0 + 3V3 rails, 3V3 0.5 A max), one to TB6612 VM (100 µF).
@@ -30,8 +30,8 @@ Start with [README.md](README.md) for how the hardware, PC controller and iPhone
   Don't bring back Carlos's per-change re-zero or LIFTWAIT (`firmware/hairbarbot_handheld_carlos/`, a reference copy).
 - **`firmware/guard_test_maker_esp32/`** is the earlier breadboard bench test (old board).
 - Pins (Rev 8, IO numbers on the Freenove breakout's INNER row): TB6612 AIN1 IO13, AIN2 IO27; encoder C1 IO26,
-  C2 IO25 (3.3 V); BNO055 SDA IO21, SCL IO22, RST IO33 (driven high), INT IO14 (unused), ADR/PS0/PS1 to GND
-  (I2C 0x28), Vin 3.3 V; Hall sensor OUT on IO35 (A1104 on 5V0, 10k pull-up to 3.3 V; magnet on the guard, sensor on
+  C2 IO25 (3.3 V); BNO055 SDA IO14, SCL IO33 (left side of the breakout; not IO21/22; IO32 is held low on the current board), ADR/PS0/PS1 to GND (I2C 0x28), Vin 3.3 V,
+  4.7 kΩ pull-ups on SDA/SCL, RST and INT UNWIRED (a RST wire picked up motor noise and reset the IMU); Hall sensor OUT on IO35 (A1104 on 5V0, 10k pull-up to 3.3 V; magnet on the guard, sensor on
   a fixed part, 1–3 mm apart at the shortest length); force pads (seen from the front) TOUCH1 IO36 bottom left of
   center, TOUCH2 IO39 top center, TOUCH3 IO34 bottom right of center. Never connect IO6–11 (flash) or IO16/17
   (PSRAM); keep the boot pins IO0/2/12/15 empty.
