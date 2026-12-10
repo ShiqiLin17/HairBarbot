@@ -17,6 +17,11 @@ FLAME 2023 Open is © Max Planck Institute for Intelligent Systems, released und
 components) is committed. `FLAMEMasks.bin` (vertex groups, from the separate "FLAME Vertex
 Masks" download, which states no license) is **not** committed; regenerate it locally.
 
+**Team shortcut:** a ready-made `FLAMEMasks.bin` is on the team's Google Drive:
+[FLAMEMasks.bin](https://drive.google.com/file/d/1Wr-eSjot-3BVAxbzyxc-B23IfUYjKwft/view?usp=sharing). Download it and put it in `ios/BarBot/Shared/HeadModel/`, then build.
+It stays out of the repo because the masks download states no license; keep the Drive file shared with the
+team only, and use the steps below if you can't open it.
+
 ## Regenerating the files
 
 1. Download from https://flame.is.tue.mpg.de/download.php (free registration):

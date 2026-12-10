@@ -53,6 +53,8 @@ Previews are exported from Canva and can lag behind the live deck.
 > under the person's name, then choose a person and style to cut (styles, cutting and the Bluetooth link
 > are placeholders for now). **BarBot** is our **developer test app**: it shows all the engineering (raw
 > numbers, error maps, test logs) so we can measure what works. See [ios/README.md](ios/README.md).
+> To build either app you need `FLAMEMasks.bin` (not in the repo): **[download it from the team Drive](https://drive.google.com/file/d/1Wr-eSjot-3BVAxbzyxc-B23IfUYjKwft/view?usp=sharing)**
+> into `ios/BarBot/Shared/HeadModel/`.
 
 **Build book (drawings, parts, wiring, safety, plan):** [view online](https://claude.ai/artifact/Dp9PoMTY2UsaEqChMMuXZ6) · source in [`docs/build-book.html`](docs/build-book.html)
 

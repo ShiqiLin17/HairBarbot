@@ -98,7 +98,7 @@ and the merged scan as `Scans/<name>-merged.ply`. Scans in progress are kept in
 | `ios/CutterFusion/` | IMU + tag fusion as a local Swift package (BarBot only): `CutterFusionFilter` (error-state Kalman filter, rewinds for late inputs), `Frames` (the real ↔ ARKit-mirrored conversion), `BoardClock`, `MountCalibration`. `swift test` runs synthetic tests on a Mac; `swift run FusionReplay <cutter-log-v2.csv> <cutter-imu.csv> <imu-mount.json>` replays a phone recording with tag dropouts cut in, to measure and tune |
 | `ios/Vendor/AprilTag/` | AprilTag 3 C library (tag36h11) + `cutter_pose.c` (multi-tag cutter pose), as a local Swift package; synthetic-picture tests in `Tests/` |
 | `ios/BarBot/Shared/` | Used by both apps: `CutterLink` (Bluetooth link to the cutter), `ScanStore`, `HeadStore` (saved heads), `ScanSounds`, `Merger`, `HeadFitting` (model loading, fitting, head mesh view), `LineUp` |
-| `ios/BarBot/Shared/HeadModel/` | `FLAMEHead.bin` (committed) and `FLAMEMasks.bin` (generate locally, see `tools/flame/README.md`) |
+| `ios/BarBot/Shared/HeadModel/` | `FLAMEHead.bin` (committed) and `FLAMEMasks.bin` (not committed: [download it from the team Drive](https://drive.google.com/file/d/1Wr-eSjot-3BVAxbzyxc-B23IfUYjKwft/view?usp=sharing) or generate it, see `tools/flame/README.md`) |
 | `ios/Vendor/StandardCyborgCocoa/` | Our fork of StandardCyborg (git submodule, [brysonmedd/StandardCyborgCocoa](https://github.com/brysonmedd/StandardCyborgCocoa)): scanning, gravity in scans, scan merging (`SCPointCloudMerging`), head model fitting, face line-up, surface check and depth snap (`SCHeadModelFitting`). **The reusable core for the user-facing app.** |
 | `tools/flame/` | Converts the FLAME download into the app's model files |
 | `docs/ios-test-log.md` | Results of hands-on tests |
@@ -107,6 +107,6 @@ and the merged scan as `Scans/<name>-merged.ply`. Scans in progress are kept in
 
 Open `ios/BarBot/BarBot.xcodeproj` in Xcode, pick the **HairBarbot** or **BarBot**
 scheme and your iPhone, and press ⌘R. Before
-the first build, run `git submodule update --init` and generate `FLAMEMasks.bin`
-(see `tools/flame/README.md`). Needs an iPhone with a front 3D (TrueDepth) camera.
+the first build, run `git submodule update --init` and get `FLAMEMasks.bin`: download it from the
+[team Drive](https://drive.google.com/file/d/1Wr-eSjot-3BVAxbzyxc-B23IfUYjKwft/view?usp=sharing) into `ios/BarBot/Shared/HeadModel/`, or generate it (see `tools/flame/README.md`). Needs an iPhone with a front 3D (TrueDepth) camera.
 With a free Apple developer account, installed builds stop working after 7 days.
